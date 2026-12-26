@@ -22,26 +22,28 @@ async function get(url, as = 'json', { ms = 30000, ...opts } = {}) {
 // ---- Depth and land. EMODnet covers European seas; elsewhere fall back to global terrain tiles.
 const EU = { s: 25, n: 85, w: -36, e: 43 }, gridCache = [];
 export async function depthGrid(b, maxCells = 2.5e6) { // b = {s,w,n,e}
-  const hit = gridCache.find(c => c.b.s <= b.s && c.b.n >= b.n && c.b.w <= b.w && c.b.e >= b.e && c.max >= maxCells * .9 && c.cells < maxCells * 1.3); if (hit) return hit.g;
+  // Reuse an earlier grid only if it is about as detailed as a new one would be. One fetched for a much larger area shows shoals that are not there and hides real ones.
+  const eu = b.s > EU.s && b.n < EU.n && b.w > EU.w && b.e < EU.e, cells = (b.n - b.s) * (b.e - b.w) * 960 * 960, f = Math.min(1, Math.sqrt(maxCells / cells)), cell = eu ? 1 / 960 / f : 360 / 256 / 2 ** terrainZoom(b, maxCells);
+  const hit = gridCache.find(c => c.b.s <= b.s && c.b.n >= b.n && c.b.w <= b.w && c.b.e >= b.e && c.g.dx <= cell * 1.3 && (!eu || c.g.source === 'EMODnet') && c.cells < maxCells * 1.3); if (hit) return hit.g;
   const pk = packs.find(k => covers(k.b, b)) || (offline() && packs.find(k => k.b.s < b.n && k.b.n > b.s && k.b.w < b.e && k.b.e > b.w && holds(k.b, [(b.s + b.n) / 2, (b.w + b.e) / 2]))); if (pk) return cropGrid(pk.grid, b);
-  let g; const eu = b.s > EU.s && b.n < EU.n && b.w > EU.w && b.e < EU.e;
+  let g;
   if (eu) {
-    const cells = (b.n - b.s) * (b.e - b.w) * 960 * 960, f = Math.min(1, Math.sqrt(maxCells / cells));
     const u = `https://ows.emodnet-bathymetry.eu/wcs?service=WCS&version=2.0.1&request=GetCoverage&CoverageId=emodnet__mean&format=image/tiff&subset=Lat(${b.s.toFixed(4)},${b.n.toFixed(4)})&subset=Long(${b.w.toFixed(4)},${b.e.toFixed(4)})` + (f < .99 ? `&scaleFactor=${f.toFixed(3)}` : '');
     g = parseTiff(await get(u, 'arrayBuffer'));
   } else g = await terrain(b, maxCells);
-  gridCache.unshift({ b, g, max: maxCells, cells: g.w * g.h }); gridCache.length = Math.min(gridCache.length, 6);
+  gridCache.unshift({ b, g, cells: g.w * g.h }); gridCache.length = Math.min(gridCache.length, 6);
   return g;
 }
+const px = (lon, z) => (lon + 180) / 360 * 2 ** z * 256, py = (lat, z) => (1 - Math.asinh(Math.tan(lat * RAD)) / Math.PI) / 2 * 2 ** z * 256;
+const terrainSpan = (b, z) => [px(b.e, z) - px(b.w, z), py(b.s, z) - py(b.n, z)];
+function terrainZoom(b, maxCells) { let z = 11; for (; z > 3; z--) { const [w, h] = terrainSpan(b, z); if (w * h <= maxCells && w * h <= 40 * 65536) break; } return z; }
 async function terrain(b, maxCells) {
-  const px = (lon, z) => (lon + 180) / 360 * 2 ** z * 256, py = (lat, z) => (1 - Math.asinh(Math.tan(lat * RAD)) / Math.PI) / 2 * 2 ** z * 256;
-  let z = 11; const span = q => [px(b.e, q) - px(b.w, q), py(b.s, q) - py(b.n, q)];
-  while (z > 3 && (span(z)[0] * span(z)[1] > maxCells || span(z)[0] * span(z)[1] > 40 * 65536)) z--;
+  const z = terrainZoom(b, maxCells);
   const X0 = Math.floor(px(b.w, z) / 256), X1 = Math.floor(px(b.e, z) / 256), Y0 = Math.floor(py(b.n, z) / 256), Y1 = Math.floor(py(b.s, z) / 256);
   const W = (X1 - X0 + 1) * 256, H = (Y1 - Y0 + 1) * 256, cv = document.createElement('canvas'); cv.width = W; cv.height = H; const cx = cv.getContext('2d', { willReadFrequently: true }), jobs = [];
   for (let x = X0; x <= X1; x++) for (let y = Y0; y <= Y1; y++) jobs.push(get(`https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${x}/${y}.png`, 'blob').then(createImageBitmap).then(i => cx.drawImage(i, (x - X0) * 256, (y - Y0) * 256)));
   await Promise.all(jobs);
-  const d = cx.getImageData(0, 0, W, H).data, [w, h] = span(z).map(Math.round), dx = (b.e - b.w) / w, dy = (b.n - b.s) / h, out = new Float32Array(w * h);
+  const d = cx.getImageData(0, 0, W, H).data, [w, h] = terrainSpan(b, z).map(Math.round), dx = (b.e - b.w) / w, dy = (b.n - b.s) / h, out = new Float32Array(w * h);
   for (let y = 0; y < h; y++) { const Y = Math.floor(py(b.n - (y + .5) * dy, z)) - Y0 * 256; for (let x = 0; x < w; x++) { const i = (Y * W + Math.floor(px(b.w + (x + .5) * dx, z)) - X0 * 256) * 4; out[y * w + x] = d[i] * 256 + d[i + 1] + d[i + 2] / 256 - 32768; } }
   return new Grid({ w, h, z: out, west: b.w, north: b.n, dx, dy, source: 'Global terrain (coarse depths)' });
 }

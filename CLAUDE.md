@@ -21,7 +21,7 @@ An installable web app for passage planning, for one sailor's iPhone. Plain ES m
 - Open-Meteo limits requests per internet address (a cloud session can find the day's quota already used). Do not retry a 429 from it.
 
 ## Tests (run from the repository root)
-- `node tests/core.mjs` and `node tests/solent.mjs` (a real Solent depth sample)
+- `node tests/core.mjs`, `node tests/depth.mjs` (when a depth grid may be reused) and `node tests/solent.mjs` (a real Solent depth sample)
 - `python3 tests/ui.py` and `python3 tests/offline.py` need Playwright with Chromium. They use invented sea data and save pictures in `tests/shots/`.
 
 ## Not yet proven
