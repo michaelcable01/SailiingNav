@@ -55,3 +55,7 @@ dialog{border:0;border-radius:16px;background:var(--bg);color:var(--ink);width:m
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 #off{position:fixed;z-index:860;left:12px;bottom:calc(var(--tab) + var(--sb) + 148px);background:var(--bad);color:#fff;font-size:13px;font-weight:600;padding:3px 9px;border-radius:7px}
 progress{width:100%;height:8px;accent-color:var(--mag)}
+
+.what{margin:8px 0}.facts{display:grid;grid-template-columns:minmax(84px,auto) 1fr;gap:5px 14px;margin:10px 0;font-size:15px}.facts dt{color:var(--dim)}.facts dd{margin:0;overflow-wrap:anywhere}#wiki{font-size:15px;margin:10px 0}.src{margin-top:12px}
+.links{display:flex;flex-wrap:wrap;gap:0 20px}.links a{color:var(--mag);font-weight:600;display:inline-flex;align-items:center;min-height:44px}
+.pin.eat{background:#fff;color:#8a4b00;border-color:#8a4b00}.pin.eat svg{width:15px;height:15px;stroke-width:2.2}.list.food .t{display:flex;align-items:center;gap:12px}.list.food .t span{flex:1}.list.food svg{width:22px;height:22px;flex:none;color:var(--dim)}.list.food b{font-variant-numeric:tabular-nums;font-size:15px;white-space:nowrap}

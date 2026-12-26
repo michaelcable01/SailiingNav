@@ -1,6 +1,7 @@
 // Everything that talks to the network. All sources are free and need no key, except AIS.
 import { Grid, Field, parseTiff, fillGaps, RAD, HOUR } from './core.js';
 import { packs, covers, holds, packAt, cropGrid, packZ, features } from './offline.js';
+import { toFeature, metres, FOOD_AMENITY, FOOD_SHOP } from './info.js';
 
 export const net = { down: false }; // set by the app when the connection is too poor to use
 export const offline = () => net.down || !navigator.onLine;
@@ -103,29 +104,48 @@ async function livePoint(p, model, days, ms) {
 }
 export async function radar() { const j = await get('https://api.rainviewer.com/public/weather-maps.json'), f = j.radar.past.at(-1); return { url: `${j.host}${f.path}/256/{z}/{x}/{y}/2/1_1.png`, t: f.time * 1000 }; }
 
-// ---- Places
-export async function places(b, max = 250) {
+// ---- Places. The Overpass server allows each phone about two requests at once, so background loads wait in one line and leave room for a tap.
+const overpass = async (q, ms = 30000) => { const j = await get('https://overpass-api.de/api/interpreter?data=' + encodeURIComponent(q), 'json', { ms }); if (j.remark) throw Error('The chart data server is busy. Try again in a few minutes.'); return j.elements; };
+let line = Promise.resolve(); const queued = (f, wanted = () => true) => { const r = line.then(() => { if (!wanted()) throw Error('No longer needed'); return f(); }); line = r.catch(() => { }); return r; };
+const bbox = b => `(${b.s.toFixed(4)},${b.w.toFixed(4)},${b.n.toFixed(4)},${b.e.toFixed(4)})`, toFeatures = l => { const seen = new Set(); return l.map(toFeature).filter(f => f && !seen.has(f.id) && seen.add(f.id)); };
+const CHARTED = a => `nwr["seamark:type"]${a};nwr["man_made"="lighthouse"]${a};nwr["leisure"~"^(marina|slipway)$"]${a};nwr["waterway"~"^(fuel|boatyard|lock_gate)$"]${a};nwr["club"="sailing"]${a};nwr["amenity"="ferry_terminal"]${a};nwr["emergency"~"^(lifeboat_station|coast_guard|water_rescue)$"]${a};`;
+const MAJOR = a => `nwr["seamark:type"~"^(light_major|light_vessel|light_float|landmark|harbour|anchorage)$"]${a};nwr["man_made"="lighthouse"]${a};nwr["leisure"="marina"]${a};`;
+const EAT = a => `nwr["amenity"~"^(${FOOD_AMENITY})$"]${a};nwr["shop"~"^(${FOOD_SHOP})$"]${a};`;
+const packFor = b => packs.find(k => covers(k.b, b)) || (offline() && packAt([(b.s + b.n) / 2, (b.w + b.e) / 2])), noNet = () => { if (offline()) throw Error('No connection.'); };
+export async function charted(b, wanted) { // -> {list, full}. full is false if there was too much to load, so a tap should ask again.
+  const pk = packFor(b); if (pk?.feats) return { list: pk.feats, full: true }; noNet();
+  const l = await queued(() => overpass(`[out:json][timeout:25];(${CHARTED(bbox(b))});out geom 3000;`), wanted); return { list: toFeatures(l), full: l.length < 3000 };
+}
+export async function chartedNear(p, r, major) { noNet(); const a = `(around:${Math.ceil(r)},${p[0].toFixed(5)},${p[1].toFixed(5)})`; return toFeatures(await overpass(`[out:json][timeout:15];(${(major ? MAJOR : CHARTED)(a)});out geom 200;`, 20000)); }
+export async function food(b, wanted) { const pk = packFor(b); if (pk?.food) return pk.food.filter(f => holds(b, f.pos)); noNet(); return toFeatures(await queued(() => overpass(`[out:json][timeout:25];(${EAT(bbox(b))});out center 400;`), wanted)); }
+export async function foodNear(p, r) { // nearest first, straight-line metres
+  const near = l => l.map(f => ({ ...f, m: metres(p, f.pos) })).filter(f => f.m <= r).sort((a, b) => a.m - b.m), pk = packs.find(k => k.food && holds(k.b, p)); if (pk) return near(pk.food);
+  if (offline()) throw Error(packAt(p) ? 'This area was downloaded without food places. Download it again when you have a signal.' : 'No connection, and this place is not in a downloaded area.');
+  return near(toFeatures(await overpass(`[out:json][timeout:20];(${EAT(`(around:${r},${p[0].toFixed(5)},${p[1].toFixed(5)})`)});out center 400;`)));
+}
+export const wikiSummary = w => offline() ? Promise.resolve('') : get(`https://${w.lang}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(w.title)}`, 'json', { ms: 9000 }).then(j => j.type === 'standard' ? j.extract || '' : '');
+export async function places(b, max = 250, wanted) {
   const pk = max === 250 && (packs.find(k => covers(k.b, b)) || (offline() && packAt([(b.s + b.n) / 2, (b.w + b.e) / 2]))); if (pk) return pk.places.filter(p => holds(b, p.pos));
   const bb = `(${b.s.toFixed(3)},${b.w.toFixed(3)},${b.n.toFixed(3)},${b.e.toFixed(3)})`;
   const q = `[out:json][timeout:25];(nwr["leisure"="marina"]${bb};nwr["seamark:type"~"^(anchorage|harbour|mooring|small_craft_facility)$"]["name"]${bb};node["seamark:type"="anchorage"]${bb};nwr["waterway"="fuel"]${bb};nwr["club"="sailing"]${bb};);out center ${max};`;
-  const j = await get('https://overpass-api.de/api/interpreter?data=' + encodeURIComponent(q)), seen = new Set();
-  return j.elements.map(e => { const t = e.tags || {}, st = t['seamark:type']; return { pos: [e.lat ?? e.center?.lat, e.lon ?? e.center?.lon], name: t.name || t['seamark:name'] || '', kind: t.waterway === 'fuel' ? 'Fuel berth' : st === 'anchorage' ? 'Anchorage' : st === 'mooring' ? 'Mooring' : t.leisure === 'marina' ? 'Marina' : t.club ? 'Sailing club' : 'Harbour', vhf: t['contact:vhf'] || t.vhf || t['seamark:communication:channel'] || t['seamark:harbour:communication:channel'] || '', phone: t.phone || t['contact:phone'] || '', web: t.website || t['contact:website'] || '', info: t['seamark:information'] || t.description || '', berths: t.capacity || '', hours: t.opening_hours || '' }; })
+  const els = await queued(() => overpass(q), wanted), seen = new Set();
+  return els.map(e => { const t = e.tags || {}, st = t['seamark:type']; return { tags: t, pos: [e.lat ?? e.center?.lat, e.lon ?? e.center?.lon], name: t.name || t['seamark:name'] || '', kind: t.waterway === 'fuel' ? 'Fuel berth' : st === 'anchorage' ? 'Anchorage' : st === 'mooring' ? 'Mooring' : t.leisure === 'marina' ? 'Marina' : t.club ? 'Sailing club' : 'Harbour', vhf: t['contact:vhf'] || t.vhf || t['seamark:communication:channel'] || t['seamark:harbour:communication:channel'] || '', phone: t.phone || t['contact:phone'] || '', web: t.website || t['contact:website'] || '', info: t['seamark:information'] || t.description || '', berths: t.capacity || '', hours: t.opening_hours || '' }; })
     .filter(p => p.pos[0] != null && !/proposed/i.test(p.name) && !seen.has(p.name + p.kind + p.pos.map(v => v.toFixed(2))) && seen.add(p.name + p.kind + p.pos.map(v => v.toFixed(2))));
 }
 export const findPlace = async q => {
-  const l = q.toLowerCase(), near = () => packs.flatMap(k => [...k.names.map(x => ({ name: x.n, pos: x.p })), ...k.places.map(x => ({ name: x.name, pos: x.pos })), ...k.marks.map(x => ({ name: x.n, pos: x.p }))]).filter(x => x.name.toLowerCase().includes(l)).slice(0, 12);
+  const l = q.toLowerCase(), near = () => packs.flatMap(k => [...k.names.map(x => ({ name: x.n, pos: x.p })), ...k.places.map(x => ({ name: x.name, pos: x.pos })), ...k.marks.map(x => ({ name: x.n, pos: x.p })), ...(k.food || []).map(x => ({ name: x.tags.name || '', pos: x.pos }))]).filter(x => x.name.toLowerCase().includes(l)).slice(0, 12);
   if (offline()) { if (packs.length) return near(); throw Error('No connection, and no downloaded areas to search.'); }
   try { return await onlineFind(q); } catch (e) { const r = near(); if (r.length) return r; throw e; }
 };
 const onlineFind = q => get(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&q=${encodeURIComponent(q)}`).then(l => l.map(p => ({ name: p.display_name, pos: [+p.lat, +p.lon] })));
 
 // ---- Downloading an area for use with no signal
-export const areaSize = b => { const c = (b.n - b.s) * (b.e - b.w) * 960 * 960; return { cells: c, mb: c * 2 / 1e6 + .6 + (b.n - b.s) * (b.e - b.w) * 1.5, ok: c < 5.6e6 }; };
+export const areaSize = b => { const c = (b.n - b.s) * (b.e - b.w) * 960 * 960; return { cells: c, mb: c * 2 / 1e6 + .6 + (b.n - b.s) * (b.e - b.w) * 4, ok: c < 5.6e6 }; };
 export async function refreshForecast(p, model) { const f = await liveFields(p.b, 6, model, 10, 30000); if (!f.wx) throw Error('Wind forecast unavailable. ' + f.why); return { ...p, wx: { ...f.wx }, sea: f.sea && { ...f.sea }, wxAt: Date.now() }; }
 export async function downloadArea(b, name, model, step, stopped) {
   const D = 1 / 960, sn = (v, f) => f(v * 960) / 960; b = { s: sn(b.s, Math.floor), w: sn(b.w, Math.floor), n: sn(b.n, Math.ceil), e: sn(b.e, Math.ceil) };
   const boxes = []; for (let s = b.s; s < b.n - D; s += 1) for (let w = b.w; w < b.e - D; w += 1.5) boxes.push({ s, w, n: Math.min(b.n, s + 1), e: Math.min(b.e, w + 1.5) });
-  const total = boxes.length * 2 + 2; let done = 0; const tick = async (label, f) => { if (stopped()) throw Error('Download stopped.'); step(label, done / total); const r = await f(); done++; return r; };
+  const total = boxes.length * 4 + 2; let done = 0; const tick = async (label, f) => { if (stopped()) throw Error('Download stopped.'); step(label, done / total); const r = await f(); done++; return r; };
   const eu = b.s > EU.s && b.n < EU.n && b.w > EU.w && b.e < EU.e; let grid;
   if (eu) { const w = Math.round((b.e - b.w) * 960), h = Math.round((b.n - b.s) * 960); grid = new Grid({ w, h, z: new Float32Array(w * h).fill(NaN), west: b.w, north: b.n, dx: D, dy: D, source: 'EMODnet' }); }
   for (const q of boxes) await tick('Depths', async () => {
@@ -138,7 +158,12 @@ export async function downloadArea(b, name, model, step, stopped) {
     const bb = `(${q.s.toFixed(4)},${q.w.toFixed(4)},${q.n.toFixed(4)},${q.e.toFixed(4)})`, j = await get('https://overpass-api.de/api/interpreter?data=' + encodeURIComponent(`[out:json][timeout:80];(way["natural"="coastline"]${bb};way["man_made"~"^(pier|breakwater|groyne)$"]${bb};);out geom;node["seamark:type"]${bb};out;node["place"~"^(city|town|village|island|islet)$"]${bb};out;`), 'json', { ms: 90000 });
     if (j.remark) throw Error('The chart data server is busy. Try again in a few minutes.'); const f = features(j.elements, seen); for (const k in F) F[k].push(...f[k]);
   });
-  const pl = await tick('Marinas and anchorages', () => places(b, 3000)); let p = { id: Date.now(), name, b, at: Date.now(), grid: packZ(grid), ...F, places: pl };
+  // Details and food are extras: if the busy public server refuses them, keep the chart and say so.
+  const extra = async (label, query) => { const out = []; for (const q of boxes) await tick(label, async () => { out.push(...toFeatures(await overpass(query(bbox(q)), 90000))); }); const ids = new Set(); return out.filter(f => !ids.has(f.id) && ids.add(f.id)); };
+  const missing = [], optional = async (name, f) => { try { return await f(); } catch (e) { if (stopped()) throw e; missing.push(name); return null; } };
+  const feats = await optional('feature details', () => extra('Feature details', a => `[out:json][timeout:80];(${CHARTED(a)});out geom;`));
+  const eat = await optional('food places', () => extra('Food near the coast', a => `[out:json][timeout:80];way["natural"="coastline"]${a}->.c;nwr["leisure"="marina"]${a}->.m;(${EAT(a)})->.f;(nwr.f(around.c:1000);nwr.f(around.m:1000););out center;`));
+  const pl = await tick('Marinas and anchorages', () => places(b, 3000)); let p = { id: Date.now(), name, b, at: Date.now(), grid: packZ(grid), ...F, places: pl, feats, food: eat, missing };
   p = await tick('10-day forecast', () => refreshForecast(p, model)); if (stopped()) throw Error('Download stopped.'); return p;
 }
 

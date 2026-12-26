@@ -22,6 +22,7 @@ Open the address in Safari, tap Share, then Add to Home Screen. Open it from the
 | --- | --- |
 | `js/core.js` | Navigation maths, boat speeds, tide vectors and the router |
 | `js/data.js` | Depths, forecasts, places, AIS and GPX |
+| `js/info.js` | Plain-English details of buoys, lights, harbours and food places |
 | `js/app.js` | Chart and screens |
 | `js/router-worker.js` | Runs the router off the main thread |
 | `js/offline.js` | Downloaded areas and the chart drawn from them |
@@ -31,4 +32,4 @@ When you change a file, also change `V` at the top of `sw.js`. Phones then fetch
 
 ## Data
 
-OpenStreetMap, OpenSeaMap, EMODnet Bathymetry, Open-Meteo (free for non-commercial use), Esri World Imagery, RainViewer, Terrain Tiles and aisstream.io. Leaflet is included under its own licence in `vendor/LICENSE`.
+OpenStreetMap, OpenSeaMap, EMODnet Bathymetry, Open-Meteo (free for non-commercial use), Esri World Imagery, RainViewer, Wikipedia summaries, Terrain Tiles and aisstream.io. Leaflet is included under its own licence in `vendor/LICENSE`.

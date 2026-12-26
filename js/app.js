@@ -1,12 +1,13 @@
 import * as C from './core.js';
 import * as D from './data.js';
 import * as O from './offline.js';
+import * as I from './info.js';
 const { dist, bearing, RAD, HOUR } = C, $ = s => document.querySelector(s), body = $('#body');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const load = (k, d) => { try { return JSON.parse(localStorage.getItem('fl.' + k)) ?? d; } catch { return d; } };
 const save = (k, v) => { try { localStorage.setItem('fl.' + k, JSON.stringify(v)); } catch { say('Phone storage is full. Export and delete some tracks.'); } };
 let cfg = { type: 'sail', cruise: 6, motor: 5.5, motorBelow: 3, useMotor: true, draught: 1.8, margin: 1.5, burn: 3, maxWind: 22, maxWave: 2, variation: 0, model: 'best', night: false, aisKey: '', cpaNm: .5, ...load('cfg', {}) };
-let layers = { base: 'map', seamarks: true, depth: true, wind: true, tide: false, waves: false, radar: false, places: true, ais: false, ...load('layers', {}) };
+let layers = { base: 'map', seamarks: true, depth: true, wind: true, tide: false, waves: false, radar: false, places: true, food: true, ais: false, ...load('layers', {}) };
 let routes = load('routes', []), tracks = load('tracks', []), markers = load('markers', []);
 
 // ---- Formatting
@@ -36,7 +37,7 @@ const offL = O.chartLayer(() => ({ need: cfg.draught + cfg.margin, marks: layers
 const useOff = () => { const c = map.getCenter(); return O.packs.length > 0 && (layers.base === 'offline' || (D.offline() && !!O.packAt([c.lat, c.lng]))); };
 const seamarks = L.tileLayer('https://tiles.openseamap.org/seamark/{z}/{x}/{y}.png', { maxZoom: 18, crossOrigin: true, pane: 'marks', attribution: '© OpenSeaMap' });
 let radarL = null, depthL = null, depthKey = '', depthG = null;
-const placeL = L.layerGroup().addTo(map), aisL = L.layerGroup().addTo(map), routeL = L.layerGroup().addTo(map), savedL = L.layerGroup().addTo(map), toolL = L.layerGroup().addTo(map), meL = L.layerGroup().addTo(map), anchorL = L.layerGroup().addTo(map);
+const foodL = L.layerGroup().addTo(map), placeL = L.layerGroup().addTo(map), aisL = L.layerGroup().addTo(map), routeL = L.layerGroup().addTo(map), savedL = L.layerGroup().addTo(map), toolL = L.layerGroup().addTo(map), meL = L.layerGroup().addTo(map), anchorL = L.layerGroup().addTo(map);
 const box = (pad = 0) => { const b = map.getBounds().pad(pad); return { s: Math.max(-80, b.getSouth()), w: Math.max(-180, b.getWest()), n: Math.min(80, b.getNorth()), e: Math.min(180, b.getEast()) }; };
 const inside = (a, b) => a && a.s <= b.s && a.n >= b.n && a.w <= b.w && a.e >= b.e;
 
@@ -89,14 +90,25 @@ async function drawFields() {
   const b = box(.4), id = ++fcBusy; try { const f = await D.fields(b, 5, cfg.model); if (id !== fcBusy) return; fc = f; fcBox = b; fcModel = cfg.model; if (f.storedAt) say('Offline: forecast stored ' + dayhm(f.storedAt)); else if (f.why && layers.wind) say('Wind unavailable. ' + f.why); else if (layers.tide) { const c = map.getCenter(); if (!(depthG?.at(c.lat, c.lng) >= 0) && !Number.isFinite(f.sea?.get('cu', c.lat, c.lng, shown()))) say('No tidal stream data here. That does not mean slack water.'); } } catch (e) { if (id === fcBusy) say('Forecast unavailable. ' + e.message); } paint();
 }
 const icon = (cls, html, n = 26) => L.divIcon({ className: '', html: `<div class="pin ${cls}">${html}</div>`, iconSize: [n, n], iconAnchor: [n / 2, n / 2] });
-let placeBox = null; async function drawPlaces() {
+let placeBox = null, foodBox = null, featBox = null, feats = [], featFull = true, featFrom = '';
+const dropPin = (l, layer, html, cls, d) => L.marker(l.pos, { icon: icon(cls, html), title: d }).on('click', e => { if (measuring) return addMeasure(l.pos); if (placing) { const f = placing; placing = null; return f(l.pos); } pointSheet(l.pos, l); }).addTo(layer);
+async function drawPlaces() {
   if (!layers.places || map.getZoom() < 11) { placeL.clearLayers(); placeBox = null; return; }
   if (inside(placeBox, box())) return; const b = box(.3); placeBox = b;
-  try { const l = await D.places(b); if (placeBox !== b) return; placeL.clearLayers(); for (const p of l) L.marker(p.pos, { icon: icon('place', { Marina: 'M', Anchorage: '⚓︎', Mooring: 'B', 'Fuel berth': 'F', 'Sailing club': 'C', Harbour: 'H' }[p.kind]), title: p.name || p.kind }).on('click', () => pointSheet(p.pos, p)).addTo(placeL); } catch { placeBox = null; }
+  try { const l = await D.places(b, 250, () => placeBox === b); if (placeBox !== b) return; placeL.clearLayers(); for (const p of l) dropPin(p, placeL, { Marina: 'M', Anchorage: '⚓︎', Mooring: 'B', 'Fuel berth': 'F', 'Sailing club': 'C', Harbour: 'H' }[p.kind], 'place', p.name || p.kind); } catch { if (placeBox === b) placeBox = null; }
+}
+async function drawFood() {
+  if (!layers.food || map.getZoom() < 14) { foodL.clearLayers(); foodBox = null; return; }
+  if (inside(foodBox, box())) return; const b = box(.3); foodBox = b;
+  try { const l = await D.food(b, () => foodBox === b); if (foodBox !== b) return; foodL.clearLayers(); for (const f of l) dropPin({ tags: f.tags, pos: f.pos }, foodL, foodMark(f.tags), 'eat', f.tags.name || I.foodKind(f.tags)); } catch (e) { if (foodBox === b) { foodBox = null; if (!D.offline()) say('Food places unavailable. ' + e.message); } }
+}
+async function loadFeatures() { // so that a tap on a buoy or light answers at once
+  if (!(layers.seamarks || layers.places) || map.getZoom() < 11 || inside(featBox, box())) return; const b = box(.3), id = featFrom = {};
+  try { const r = await D.charted(b, () => featFrom === id); if (featFrom !== id) return; feats = r.list; featFull = r.full; featBox = b; } catch { } // a tap then asks for itself
 }
 async function drawRadar() { radarL?.remove(); radarL = null; if (!layers.radar) return; try { const r = await D.radar(); if (!layers.radar) return; radarL = L.tileLayer(r.url, { maxNativeZoom: 7, maxZoom: 18, opacity: .55, attribution: 'Radar: RainViewer' }).addTo(map); say('Rain radar at ' + hm(r.t)); } catch (e) { say('Radar unavailable. ' + e.message); } }
 let offKey = ''; function applyLayers() { const off = useOff(), want = off ? '' : layers.base === 'offline' ? 'map' : layers.base; for (const k in base) k === want ? base[k].addTo(map) : base[k].remove(); layers.seamarks && !off ? seamarks.addTo(map) : seamarks.remove(); const key = [cfg.draught, cfg.margin, layers.seamarks, cfg.night, O.packs.map(p => p.id)].join(); if (!off) offL.remove(); else if (!map.hasLayer(offL)) offL.addTo(map); else if (key !== offKey) offL.redraw(); offKey = key; $('#off').hidden = !D.offline(); document.body.classList.toggle('night', cfg.night); save('layers', layers); refresh(); }
-let moveT; const refresh = () => { if (map.hasLayer(offL) !== useOff()) return applyLayers(); drawDepth(); drawFields(); drawPlaces(); }; map.on('move zoomanim', () => cv.style.opacity = 0).on('moveend', () => { cv.style.opacity = 1; paint(); clearTimeout(moveT); moveT = setTimeout(refresh, 450); const c = map.getCenter(); save('view', { c: [c.lat, c.lng], z: map.getZoom() }); aisArea(); }).on('resize', paint);
+let moveT; const refresh = () => { if (map.hasLayer(offL) !== useOff()) return applyLayers(); drawDepth(); drawFields(); drawPlaces(); loadFeatures(); drawFood(); }; map.on('move zoomanim', () => cv.style.opacity = 0).on('moveend', () => { cv.style.opacity = 1; paint(); clearTimeout(moveT); moveT = setTimeout(refresh, 450); const c = map.getCenter(); save('view', { c: [c.lat, c.lng], z: map.getZoom() }); aisArea(); }).on('resize', paint);
 function timeLabel() { const t = shown(); $('#tl').textContent = +$('#ts').value ? dayhm(t) : 'Now ' + hm(t); }
 let raf; $('#ts').oninput = () => { previewT = null; timeLabel(); cancelAnimationFrame(raf); raf = requestAnimationFrame(paint); }; $('#tn').onclick = () => { $('#ts').value = 0; $('#ts').oninput(); };
 setInterval(() => { if (now0() !== base0) { const old = +$('#ts').value; $('#ts').value = Math.max(0, old - (now0() - base0) / HOUR); base0 = now0(); } timeLabel(); }, 30e3);
@@ -116,17 +128,46 @@ $('#tabs').onclick = e => { const v = e.target.closest('button')?.dataset.v; if 
 const on = (sel, f) => body.querySelectorAll(sel).forEach(b => b.onclick = () => f(b.dataset, b));
 
 // ---- A point on the chart
-function nearMark(p) { if (!layers.seamarks || map.getZoom() < 11) return null; const k = O.packAt(p); if (!k) return null; const a = map.latLngToContainerPoint(p); let best = null, d = 22; for (const m of k.marks) { if (Math.abs(m.p[0] - p[0]) > .05 || Math.abs(m.p[1] - p[1]) > .08) continue; const q = map.latLngToContainerPoint(m.p), e = Math.hypot(q.x - a.x, q.y - 5 - a.y); if (e < d) { d = e; best = m; } } return best; }
-let pointId = 0; async function pointSheet(p, place) {
-  toolL.clearLayers(); L.circleMarker(p, { radius: 8, color: '#b0126f', weight: 3, fillOpacity: 0 }).addTo(toolL); const id = ++pointId, sea = !place && nearMark(p); if (sea) { p = sea.p; place = { name: sea.n || O.markText(sea), kind: O.markText(sea), info: sea.l ? 'Light ' + sea.l : '' }; } const z = depthG?.at(...p), own = fix ? `${far(dist(fix.pos, p))} on ${mag(bearing(fix.pos, p))} from you` : '';
-  const tel = place?.phone?.replace(/[^\d+]/g, ''), web = /^https?:\/\//i.test(place?.web) ? place.web : '';
-  sheet('point', `<h2>${esc(place?.name || place?.kind || 'Chart position')}</h2><p class="dim">${place ? esc(place.kind) + ' · ' : ''}${ll(p)}${own ? '<br>' + own : ''}</p>
-  ${place ? `<p>${[place.vhf && 'VHF ' + esc(place.vhf), place.berths && esc(place.berths) + ' berths', place.hours && 'Open ' + esc(place.hours), esc(place.info)].filter(Boolean).join(' · ')}</p><p>${tel ? `<a href="tel:${esc(tel)}">${esc(place.phone)}</a> ` : ''}${web ? `<a href="${esc(web)}" target="_blank" rel="noopener">Website</a>` : ''}</p>` : ''}
+const perPx = p => 40075016 * Math.cos(p[0] * RAD) / 2 ** (map.getZoom() + 8), feature = f => ({ tags: f.tags, pos: f.g ? null : f.pos });
+function under(p) { // -> charted features at a tap, or null if we do not know yet
+  if (!layers.seamarks && !layers.places) return []; const z = map.getZoom(), pk = O.packAt(p), src = pk?.feats || (featBox && inside(featBox, { s: p[0], n: p[0], w: p[1], e: p[1] }) && feats) || (D.offline() && pk?.marks.map(I.markFeature)); if (!src) return null;
+  const l = shownFeatures(I.hits(src, p, perPx(p)), z); return !l.length && src === feats && !featFull ? null : l;
+}
+const shownFeatures = (l, z) => l.filter(f => (layers.seamarks || !f.tags['seamark:type']) && (z >= 11 || I.isMajor(f.tags)));
+const link = ([t, u]) => `<a href="${esc(u)}"${u.startsWith('tel:') ? '' : ' target="_blank" rel="noopener"'}>${esc(t)}</a>`;
+let pointId = 0; async function pointSheet(p, place, also = null) {
+  const id = ++pointId, tap = p, z0 = map.getZoom(); let ask1 = false;
+  if (!place) { const l = under(p); ask1 = !l && z0 >= 7 && !D.offline(); if (l?.length) { place = feature(l[0]); also = l; } } if (place?.pos) p = place.pos;
+  const d = place && (place.tags ? I.describe(place.tags) : I.describePlace(place)), name = d && (place.name || d.name);
+  toolL.clearLayers(); L.circleMarker(p, { radius: 8, color: '#b0126f', weight: 3, fillOpacity: 0 }).addTo(toolL); const z = depthG?.at(...p), own = fix ? `${far(dist(fix.pos, p))} on ${mag(bearing(fix.pos, p))} from you` : '', rest = (also || []).filter(f => f.tags !== place?.tags).slice(0, 8);
+  sheet('point', `<h2>${esc(name || d?.kind || 'Chart position')}</h2><p class="dim">${d?.kind && name ? esc(d.kind) + ' · ' : ''}${ll(p)}${own ? '<br>' + own : ''}</p>
+  ${d?.what ? `<p class="${d.hazard ? 'warn' : 'what'}">${esc(d.what)}</p>` : ''}${ask1 ? '<p id="look" class="dim" role="status">Checking what is charted here</p>' : ''}
+  ${d?.facts.length ? `<dl class="facts">${d.facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>` : ''}<p id="wiki" hidden></p>${d?.links.length ? `<p class="links">${d.links.map(link).join('')}</p>` : ''}
+  ${rest.length ? `<h3>Also here</h3><ul class="list">${rest.map((f, i) => { const q = I.describe(f.tags); return `<li><button class="t" data-h="${i}">${esc(q.name || q.kind)}${q.name ? `<small>${esc(q.kind)}</small>` : ''}</button></li>`; }).join('')}</ul>` : ''}
   <div class="stats"><div><b>${z === undefined || z !== z ? '–' : z >= 0 ? 'Land' : n1(-z) + ' m'}</b><span>Modelled depth</span></div><div><b id="pw">…</b><span>Wind, kn</span></div><div><b id="pt">…</b><span>Stream, kn</span></div></div>
-  <div class="row wrap"><button class="btn go" data-a="to">Route to here</button><button class="btn" data-a="from">Start here</button><button class="btn" data-a="via">Go via here</button><button class="btn" data-a="wx">Forecast</button><button class="btn" data-a="mk">Save marker</button><button class="btn" data-a="share">Share</button></div>`, 'peek');
-  on('[data-a]', ({ a }) => ({ to: () => { draft.to = p; draft.toName = place?.name || ''; if (!draft.from) draft.from = 'me'; routeSheet(); }, from: () => { draft.from = p; draft.fromName = place?.name || ''; routeSheet(); }, via: () => { draft.via.push(p); routeSheet(); }, wx: () => weatherSheet(p, place?.name), mk: async () => { const n = await ask('Marker name', place?.name || ''); if (n) { markers.push({ id: Date.now(), name: n, pos: p }); save('markers', markers); drawSaved(); say('Marker saved'); } }, share: () => sharePos(p, place?.name) })[a]());
-  try { const f = fc && inside(fcBox, { s: p[0], n: p[0], w: p[1], e: p[1] }) ? fc : await D.fields({ s: p[0] - .05, n: p[0] + .05, w: p[1] - .08, e: p[1] + .08 }, 2, cfg.model); if (id !== pointId || view !== 'point') return; const t = shown(), g = (q, n) => q ? q.get(n, ...p, t) : NaN, wu = g(f.wx, 'wu'), wv = g(f.wx, 'wv'), cu = g(f.sea, 'cu'), cvv = g(f.sea, 'cv');
-    $('#pw').textContent = wu === wu ? Math.round(Math.hypot(wu, wv)) + ' ' + compass(Math.atan2(-wu, -wv) / RAD) : '–'; $('#pt').textContent = cu === cu && !(z >= 0) ? n1(Math.hypot(cu, cvv)) + ' ' + deg(Math.atan2(cu, cvv) / RAD) : '–'; } catch { if (view === 'point' && id === pointId) $('#pw').textContent = $('#pt').textContent = '–'; }
+  <div class="row wrap"><button class="btn go" data-a="to">Route to here</button><button class="btn" data-a="from">Start here</button><button class="btn" data-a="via">Go via here</button><button class="btn" data-a="eat">Food nearby</button><button class="btn" data-a="wx">Forecast</button><button class="btn" data-a="mk">Save marker</button><button class="btn" data-a="share">Share</button></div>
+  ${place?.tags ? '<p class="dim src">Details are from OpenStreetMap volunteers, not an official chart or light list. They can be wrong, out of date or missing.</p>' : ''}`, 'peek');
+  on('[data-h]', x => pointSheet(tap, feature(rest[x.h]), also));
+  on('[data-a]', ({ a }) => ({ to: () => { draft.to = p; draft.toName = name || ''; if (!draft.from) draft.from = 'me'; routeSheet(); }, from: () => { draft.from = p; draft.fromName = name || ''; routeSheet(); }, via: () => { draft.via.push(p); routeSheet(); }, eat: () => foodSheet(p, name), wx: () => weatherSheet(p, name), mk: async () => { const n = await ask('Marker name', name || d?.kind || ''); if (n) { markers.push({ id: Date.now(), name: n, pos: p }); save('markers', markers); drawSaved(); say('Marker saved'); } }, share: () => sharePos(p, name) })[a]());
+  const current = () => id === pointId && view === 'point';
+  if (ask1) D.chartedNear(p, 24 * perPx(p), z0 < 11).then(l => { if (!current()) return; l = shownFeatures(I.hits(l, p, perPx(p) * 2 ** (map.getZoom() - z0)), z0); if (l.length) pointSheet(p, feature(l[0]), l); else $('#look').textContent = z0 < 11 ? 'No lighthouse, harbour or anchorage found here. Zoom in to look up buoys and other marks.' : 'No charted feature found here. That does not mean the water is clear.'; }).catch(e => { if (current() && $('#look')) $('#look').textContent = 'Could not look up what is charted here. ' + e.message; });
+  if (d?.wiki) D.wikiSummary(d.wiki).then(t => { const w = $('#wiki'); if (t && current() && w) { w.textContent = t; w.hidden = false; } }).catch(() => { });
+  try { const f = fc && inside(fcBox, { s: p[0], n: p[0], w: p[1], e: p[1] }) ? fc : await D.fields({ s: p[0] - .05, n: p[0] + .05, w: p[1] - .08, e: p[1] + .08 }, 2, cfg.model); if (!current()) return; const t = shown(), g = (q, n) => q ? q.get(n, ...p, t) : NaN, wu = g(f.wx, 'wu'), wv = g(f.wx, 'wv'), cu = g(f.sea, 'cu'), cvv = g(f.sea, 'cv');
+    $('#pw').textContent = wu === wu ? Math.round(Math.hypot(wu, wv)) + ' ' + compass(Math.atan2(-wu, -wv) / RAD) : '–'; $('#pt').textContent = cu === cu && !(z >= 0) ? n1(Math.hypot(cu, cvv)) + ' ' + deg(Math.atan2(cu, cvv) / RAD) : '–'; } catch { if (current()) $('#pw').textContent = $('#pt').textContent = '–'; }
+}
+
+// ---- Food, shops and drinking water
+const FOOD_SVG = { meal: 'M7 3v7a2 2 0 0 0 4 0V3M9 12v9M17 21V3c-3 2-3 7-3 10h3', pub: 'M6 4h10v16H6zM16 8h2a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2h-2M6 9h10', cafe: 'M5 9h11v6a4 4 0 0 1-4 4H9a4 4 0 0 1-4-4zM16 10h1a2.5 2.5 0 0 1 0 5h-1M9 3v3M12 3v3', shop: 'M4 9h16l-2 11H6zM8 9l3-6M16 9l-3-6', water: 'M12 3c4 5 6 8 6 11a6 6 0 0 1-12 0c0-3 2-6 6-11z' };
+const foodMark = t => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${FOOD_SVG[I.foodIcon(t)]}"/></svg>`;
+async function foodSheet(p, name) {
+  const near = name ? 'near ' + name : 'nearby', id = ++pointId, now = () => id === pointId && view === 'food', back = '<div class="row" style="margin-top:12px"><button class="btn" data-again>Try again</button></div>'; sheet('food', `<h2>Food ${esc(near)}</h2><p class="dim" role="status">Looking within 1.5 km</p>`);
+  try {
+    const l = await D.foodNear(p, 1500); if (!now()) return; const G = [['all', 'All'], ['eat', 'Eat out'], ['shop', 'Shops'], ['water', 'Water']], group = t => { const i = I.foodIcon(t); return i === 'shop' || i === 'water' ? i : 'eat'; };
+    const draw = g => { const q = l.filter(f => g === 'all' || group(f.tags) === g).slice(0, 60); sheet('food', `<h2>Food ${esc(near)}</h2><p class="dim">Straight-line distances, within 1.5 km. Water, cliffs or private land may be in the way. Call to check opening times.</p><div class="seg">${G.map(([k, t]) => `<button data-g="${k}" class="${k === g ? 'on' : ''}">${t}</button>`).join('')}</div>
+      ${q.length ? `<ul class="list food">${q.map((f, i) => { const d = I.describe(f.tags), o = d.facts.filter(x => /^(Food|Open)$/.test(x[0])).map(x => x[1]); return `<li><button class="t" data-i="${i}">${foodMark(f.tags)}<span>${esc(d.name || d.kind)}<small>${esc([d.name && d.kind, ...o].filter(Boolean).join(' · '))}</small></span><b>${f.m < 1000 ? Math.round(f.m / 10) * 10 + ' m' : (f.m / 1000).toFixed(1) + ' km'}</b></button></li>`; }).join('')}</ul>` : '<p>Nothing listed here. OpenStreetMap may not have every place.</p>'}`, 'tall');
+      on('[data-g]', x => draw(x.g)); on('[data-i]', x => { const f = q[x.i]; map.setView(f.pos, Math.max(16, map.getZoom())); pointSheet(f.pos, feature(f)); }); };
+    draw('all');
+  } catch (e) { if (now()) { body.innerHTML = `<h2>Food ${esc(near)}</h2><p class="warn">${esc(e.message)}</p>${back}`; on('[data-again]', () => foodSheet(p, name)); } }
 }
 async function sharePos(p, name) { const text = `${name || 'Position'}: ${ll(p)}\nhttps://www.openstreetmap.org/?mlat=${p[0].toFixed(5)}&mlon=${p[1].toFixed(5)}#map=14/${p[0].toFixed(5)}/${p[1].toFixed(5)}`; try { navigator.share ? await navigator.share({ text }) : (await navigator.clipboard.writeText(text), say('Position copied')); } catch { } }
 map.on('click', e => { const p = [e.latlng.lat, e.latlng.wrap().lng]; if (measuring) return addMeasure(p); if (placing) { placing(p); placing = null; return; } pointSheet(p); });
@@ -269,10 +310,10 @@ async function sendFile(name, data) { const f = new File([D.toGpx(data)], name.r
 let dl = null; const areaL = L.layerGroup().addTo(map);
 function downloadSheet() {
   const draw = () => { areaL.clearLayers(); if (view !== 'download') return map.off('moveend', draw); if (dl) return; const s = map.getSize(), h = $('#sheet').offsetHeight + 12, a = map.containerPointToLatLng([14, 70]), z = map.containerPointToLatLng([s.x - 14, Math.max(160, s.y - h)]), b = { s: Math.min(a.lat, z.lat), n: Math.max(a.lat, z.lat), w: Math.min(a.lng, z.lng), e: Math.max(a.lng, z.lng) }, q = D.areaSize(b); draw.b = b; L.rectangle([[b.s, b.w], [b.n, b.e]], { color: q.ok ? '#b0126f' : '#c62718', weight: 3, fillOpacity: .06 }).addTo(areaL); $('#dz').textContent = q.ok ? `${Math.round((b.e - b.w) * 60 * Math.cos(b.n * RAD))} by ${Math.round((b.n - b.s) * 60)} nm, about ${Math.max(1, Math.round(q.mb))} MB` : 'That area is too big. Zoom in, or download it in parts.'; $('[data-start]').disabled = !q.ok; };
-  sheet('download', `<h2>Download for offline use</h2><p class="dim">Move the chart so the frame covers your sailing area. You get depths, coastline, buoys and lights, marinas and a 10-day forecast. Routing works there with no signal.</p><p id="dz" style="font-weight:600;margin:10px 0"></p><progress id="dp" max="1" value="0" hidden></progress><p id="ds" class="dim" role="status"></p><div class="row"><button class="btn" data-stop>Cancel</button><button class="btn go" data-start>Download</button></div>`, 'peek'); map.on('moveend', draw); draw();
+  sheet('download', `<h2>Download for offline use</h2><p class="dim">Move the chart so the frame covers your sailing area. You get depths, coastline, buoys and lights, marinas, food places and a 10-day forecast. Routing works there with no signal.</p><p id="dz" style="font-weight:600;margin:10px 0"></p><progress id="dp" max="1" value="0" hidden></progress><p id="ds" class="dim" role="status"></p><div class="row"><button class="btn" data-stop>Cancel</button><button class="btn go" data-start>Download</button></div>`, 'peek'); map.on('moveend', draw); draw();
   on('[data-stop]', () => { if (dl) dl.stop = true; else { closeSheet(); draw(); } }); on('[data-start]', async () => {
     if (D.offline()) return say('Connect to the internet to download.'); const c = map.getCenter(), near = $('#q').value && !/\d/.test($('#q').value) ? $('#q').value.trim() : '', b = draw.b, name = await ask('Name this area', near || `Area ${O.packs.length + 1}`); if (!name || dl) return; const job = dl = {}; $('[data-start]').disabled = true; awake(true); navigator.storage?.persist?.();
-    const step = (t, f) => { const p = $('#dp'); if (p) { p.hidden = false; p.value = f; $('#ds').textContent = t; } }; let msg; try { const p = await D.downloadArea(b, name, cfg.model, step, () => job.stop); step('Storing on the phone', 1); await O.putPack(p); msg = `${name} is ready to use offline`; } catch (e) { msg = e.message; }
+    const step = (t, f) => { const p = $('#dp'); if (p) { p.hidden = false; p.value = f; $('#ds').textContent = t; } }; let msg; try { const p = await D.downloadArea(b, name, cfg.model, step, () => job.stop); step('Storing on the phone', 1); await O.putPack(p); msg = `${name} is ready to use offline${p.missing.length ? `, but without ${p.missing.join(' or ')}. The free data server was busy, so download it again later to add them` : ''}`; } catch (e) { msg = e.message; }
     dl = null; awake(needAwake()); applyLayers(); say(msg, 9000); if (view === 'download') { areaL.clearLayers(); logSheet(); } else areaL.clearLayers(); });
 }
 let trackL = null; const tlen = t => t.pts.slice(1).reduce((s, p, i) => s + dist(t.pts[i], p), 0);
@@ -297,7 +338,7 @@ function checkCpa() { if (!layers.ais || fix.sog < .5) return; for (const s of a
 setInterval(() => { for (const [id, s] of ais.ships) if (Date.now() - (s.at || 0) > 12 * 60e3) { ais.ships.delete(id); shipM.get(id)?.remove(); shipM.delete(id); } }, 60e3);
 
 // ---- Layers and settings
-$('#bLayers').onclick = () => { if (view === 'layers') return closeSheet(); const T = [['seamarks', 'Buoys and lights', 'OpenSeaMap'], ['depth', 'Depth shading', 'Pink is shallower than your safe depth'], ['wind', 'Wind barbs', 'Half feather 5 kn, full 10 kn'], ['tide', 'Tidal stream', 'Arrows and knots'], ['waves', 'Waves', 'Direction and height'], ['radar', 'Rain radar', 'Latest image, needs a connection'], ['places', 'Marinas and anchorages', 'Shown when zoomed in'], ['ais', 'AIS vessels', cfg.aisKey ? 'Live from aisstream.io' : 'Add a free key under Boat first']];
+$('#bLayers').onclick = () => { if (view === 'layers') return closeSheet(); const T = [['seamarks', 'Buoys and lights', 'OpenSeaMap'], ['depth', 'Depth shading', 'Pink is shallower than your safe depth'], ['wind', 'Wind barbs', 'Half feather 5 kn, full 10 kn'], ['tide', 'Tidal stream', 'Arrows and knots'], ['waves', 'Waves', 'Direction and height'], ['radar', 'Rain radar', 'Latest image, needs a connection'], ['places', 'Marinas and anchorages', 'Shown when zoomed in'], ['food', 'Food, shops and water', 'Shown when zoomed right in'], ['ais', 'AIS vessels', cfg.aisKey ? 'Live from aisstream.io' : 'Add a free key under Boat first']];
   sheet('layers', `<h2>Chart layers</h2><div class="seg"><button data-b="map" class="${layers.base === 'map' ? 'on' : ''}">Map</button><button data-b="satellite" class="${layers.base === 'satellite' ? 'on' : ''}">Satellite</button>${O.packs.length ? `<button data-b="offline" class="${layers.base === 'offline' ? 'on' : ''}">Downloaded</button>` : ''}</div>${T.map(([k, a, b]) => `<label class="f" for="l-${k}"><span>${a}<small>${b}</small></span><input type="checkbox" id="l-${k}" ${layers[k] ? 'checked' : ''}></label>`).join('')}<label class="f" for="nt"><span>Night mode<small>Dim red, protects night vision</small></span><input type="checkbox" id="nt" ${cfg.night ? 'checked' : ''}></label>`);
   on('[data-b]', (d, b) => { layers.base = d.b; b.parentNode.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); applyLayers(); }); T.forEach(([k]) => $('#l-' + k).onchange = e => { layers[k] = e.target.checked; applyLayers(); if (k === 'radar') drawRadar(); if (k === 'ais') { if (!layers.ais) { aisL.clearLayers(); shipM.clear(); ais.ships.clear(); } else if (!cfg.aisKey) say('Add your aisstream.io key under Boat'); aisArea(true); } }); $('#nt').onchange = e => { cfg.night = e.target.checked; save('cfg', cfg); applyLayers(); }; };
 function settingsSheet() {

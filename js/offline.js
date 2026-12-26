@@ -32,7 +32,6 @@ export function features(elements, seen = new Set()) {
   }
   return { lines, marks, names };
 }
-export function markText(m) { return [m.t.replace(/_/g, ' '), m.cat.replace(/[_;]/g, ' '), m.c.replace(/;/g, ' ')].filter(Boolean).join(', '); }
 
 // ---- Chart drawing
 const COL = { red: '#d3212c', green: '#0e8a3e', yellow: '#f2c600', black: '#111', white: '#fff', orange: '#f07d00' };
