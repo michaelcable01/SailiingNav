@@ -1,5 +1,5 @@
 // Offline support: the app itself, chart tiles you have already looked at, and the last forecasts and depths fetched.
-const V = 'fairlead-4', SHELL = V + '-shell', TILES = 'fairlead-tiles', DATA = 'fairlead-data';
+const V = 'fairlead-5', SHELL = V + '-shell', TILES = 'fairlead-tiles', DATA = 'fairlead-data';
 const FILES = ['./', 'index.html', 'app.css', 'manifest.webmanifest', 'js/app.js', 'js/core.js', 'js/data.js', 'js/info.js', 'js/router-worker.js', 'js/offline.js', 'vendor/leaflet.js', 'vendor/leaflet.css', 'icons/180.png', 'icons/192.png', 'icons/512.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(SHELL).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys().then(k => Promise.all(k.filter(n => n.endsWith('-shell') && n !== SHELL).map(n => caches.delete(n)))).then(() => clients.claim())));

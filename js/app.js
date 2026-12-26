@@ -56,7 +56,7 @@ async function drawDepth() {
       im.data[i] = c[0]; im.data[i + 1] = c[1]; im.data[i + 2] = c[2]; im.data[i + 3] = 255 * al; } }
     cx.putImageData(im, 0, 0);
     const o = L.imageOverlay(cv.toDataURL(), [[g.north - g.h * g.dy, g.west], [g.north, g.west + g.w * g.dx]], { pane: 'depth', attribution: g.source === 'EMODnet' ? 'Depths: EMODnet Bathymetry' : 'Depths: Terrain Tiles, coarse' }).addTo(map); depthL?.remove(); depthL = o;
-  } catch (e) { depthKey = ''; if (layers.depth) say('Depths unavailable. ' + e.message); }
+  } catch (e) { depthKey = ''; if (depthG && depthG.dx > (b.e - b.w) / 100) { depthL?.remove(); depthL = depthG = null; } if (layers.depth) /* too coarse for this view: better none than false shoals */ say('Depths unavailable. ' + e.message); }
 }
 
 // Wind barbs, tidal stream and wave arrows
