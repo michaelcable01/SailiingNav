@@ -91,10 +91,14 @@ export class Field {
     const x0 = Math.min(x | 0, Math.max(0, nx - 2)), y0 = Math.min(y | 0, Math.max(0, ny - 2)), k0 = Math.min(k | 0, Math.max(0, nt - 2));
     const x1 = Math.min(x0 + 1, nx - 1), y1 = Math.min(y0 + 1, ny - 1), k1 = Math.min(k0 + 1, nt - 1), fx = x - x0, fy = y - y0, fk = k - k0;
     const s = q => { const b = q * nx * ny; return (a[b + y0 * nx + x0] * (1 - fx) + a[b + y0 * nx + x1] * fx) * (1 - fy) + (a[b + y1 * nx + x0] * (1 - fx) + a[b + y1 * nx + x1] * fx) * fy; };
-    return s(k0) * (1 - fk) + s(k1) * fk;
+    const r = s(k0) * (1 - fk) + s(k1) * fk; if (r === r) return r;
+    // Some corners have no data. Use the ones that do, but only if they carry at least half the weight: never invent a tide.
+    let sum = 0, wt = 0;
+    for (const [q, fq] of [[k0, 1 - fk], [k1, fk]]) for (const [Y, wy] of [[y0, 1 - fy], [y1, fy]]) for (const [X, wx] of [[x0, 1 - fx], [x1, fx]]) { const v = a[(q * ny + Y) * nx + X], g = fq * wy * wx; if (v === v) { sum += v * g; wt += g; } }
+    return wt >= .5 ? sum / wt : NaN;
   }
 }
-// Marine models have no value on land: fill gaps from the nearest wet points.
+// Fill gaps from the nearest points with data. Fine for wind and waves. Not for tide: the nearest wet point may be on the far side of an island.
 export function fillGaps(a, nx, ny, nt) {
   for (let k = 0; k < nt; k++) {
     const b = k * nx * ny, ok = [];
@@ -150,7 +154,8 @@ const ZERO = { get: () => 0 };
 // What happens when the boat tries to make good `track` at this place and time.
 export function conditions(boat, wx, sea, lat, lon, t, track, out = {}) {
   let cu = 0, cv = 0, wu = 0, wv = 0;
-  if (sea) { cu = sea.get('cu', lat, lon, t) || 0; cv = sea.get('cv', lat, lon, t) || 0; }
+  out.tide = false;
+  if (sea) { cu = sea.get('cu', lat, lon, t); cv = sea.get('cv', lat, lon, t); out.tide = cu === cu && cv === cv; if (!out.tide) cu = cv = 0; }
   if (wx) { wu = wx.get('wu', lat, lon, t) || 0; wv = wx.get('wv', lat, lon, t) || 0; }
   const s = Math.sin(track * RAD), c = Math.cos(track * RAD);
   const along = cu * s + cv * c, cross = cu * c - cv * s; // cross > 0 sets the boat to starboard
@@ -176,7 +181,7 @@ export function sail(boat, wx, sea, a, b, t, stepNm = .25, trace) {
     conditions(boat, wx, sea, la, lo, r.t, brg, o);
     const sog = Math.max(.25, o.sog), dt = d / sog;
     if (o.stuck) r.stuck = true;
-    trace?.push({ pos: [la, lo], t: r.t + dt * HOUR / 2, sog, cog: brg, hdg: o.hdg, mode: o.mode });
+    trace?.push({ pos: [la, lo], t: r.t + dt * HOUR / 2, sog, cog: brg, hdg: o.hdg, mode: o.mode, tide: o.tide });
     r.hx += Math.sin(o.hdg * RAD) * o.v * dt; r.hy += Math.cos(o.hdg * RAD) * o.v * dt;
     r.wind = Math.max(r.wind, o.tws); r.mode[o.mode] += dt; if (o.mode === 3) r.engineH += dt;
     r.t += dt * HOUR;
@@ -217,11 +222,20 @@ export function snap(P, pts, maxNm = 3) {
   for (const c of maps[0].keys()) { if (!maps.every(m => m.has(c))) continue; const s = maps.reduce((a, m) => a + m.get(c).d, 0); if (!best || s < best.s) best = { s, idx: maps.map(m => m.get(c).i) }; }
   return best && best.idx;
 }
-export function clear(P, a, b) { // is the straight line in safe water?
-  const { grid: g, near } = P, x0 = (a[1] - g.west) / g.dx, y0 = (g.north - a[0]) / g.dy, x1 = (b[1] - g.west) / g.dx, y1 = (g.north - b[0]) / g.dy;
-  const n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) * 3));
-  for (let i = 0; i <= n; i++) { const f = i / n, x = (x0 + (x1 - x0) * f) | 0, y = (y0 + (y1 - y0) * f) | 0; if (x < 0 || y < 0 || x >= g.w || y >= g.h || !near[y * g.w + x]) return false; }
+// Visit every grid cell a straight line touches, corners included. Stops early if f returns false.
+function eachCell(g, a, b, f) {
+  let x0 = (a[1] - g.west) / g.dx, y0 = (g.north - a[0]) / g.dy, x1 = (b[1] - g.west) / g.dx, y1 = (g.north - b[0]) / g.dy; const e = 1e-6;
+  if (x0 > x1) [x0, y0, x1, y1] = [x1, y1, x0, y0];
+  const at = x => x1 - x0 < 1e-12 ? y0 : y0 + (y1 - y0) * (Math.max(x0, Math.min(x1, x)) - x0) / (x1 - x0);
+  for (let x = Math.floor(x0 - e); x <= Math.floor(x1 + e); x++) {
+    const p = at(x - e), q = x1 - x0 < 1e-12 ? y1 : at(x + 1 + e);
+    for (let y = Math.floor(Math.min(p, q) - e); y <= Math.floor(Math.max(p, q) + e); y++) if (f(x, y) === false) return false;
+  }
   return true;
+}
+export function clear(P, a, b) { // is the straight line in safe water?
+  const { grid: g, near } = P;
+  return eachCell(g, a, b, (x, y) => x >= 0 && y >= 0 && x < g.w && y < g.h && near[y * g.w + x] > 0);
 }
 const NB = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1], [2, 1], [1, 2], [-1, 2], [-2, 1], [-2, -1], [-1, -2], [1, -2], [2, -1]];
 export function search(P, s, e, t0, boat, wx, sea) { // time-dependent A*
@@ -289,10 +303,11 @@ export function plan({ grid, points, need, t0, boat, wx, sea }) {
 export function timeRoute(way, t0, boat, wx, sea, grid, burn = 0) {
   let t = t0; const legs = [], trace = []; let D = 0, engineH = 0, wind = 0, wave = 0, minDepth = Infinity, stuck = false;
   for (let i = 1; i < way.length; i++) { const l = sail(boat, wx, sea, way[i - 1], way[i], t, .25, trace); l.start = t; l.a = way[i - 1]; l.b = way[i]; t = l.t; legs.push(l); D += l.dist; engineH += l.engineH; wind = Math.max(wind, l.wind); stuck ||= l.stuck; }
-  for (const p of trace) { if (grid) { const z = grid.at(...p.pos); if (z === z) minDepth = Math.min(minDepth, -z); } if (sea) wave = Math.max(wave, sea.get('wave', ...p.pos, p.t) || 0); }
-  if (grid) for (let i = 1; i < way.length; i++) { const n = Math.ceil(dist(way[i - 1], way[i]) / .04); for (let k = 0; k <= n; k++) { const z = grid.at(way[i - 1][0] + (way[i][0] - way[i - 1][0]) * k / n, way[i - 1][1] + (way[i][1] - way[i - 1][1]) * k / n); if (z === z) minDepth = Math.min(minDepth, -z); } }
+  if (sea) for (const p of trace) wave = Math.max(wave, sea.get('wave', ...p.pos, p.t) || 0);
+  if (grid) for (let i = 1; i < way.length; i++) eachCell(grid, way[i - 1], way[i], (x, y) => { const z = x >= 0 && y >= 0 && x < grid.w && y < grid.h ? grid.z[y * grid.w + x] : NaN; if (z === z) minDepth = Math.min(minDepth, -z); });
+  const noTide = trace.length ? trace.filter(p => !p.tide).length / trace.length : 0; // share of the route with no tidal stream data
   const end = t0 + (t - t0), beyond = !!(wx && !wx.covers(end)) || !!(sea && !sea.covers(end));
-  return { t0, t1: t, hours: (t - t0) / HOUR, dist: D, legs, trace, engineH, fuel: engineH * burn, wind, wave, minDepth, stuck, beyond };
+  return { t0, t1: t, hours: (t - t0) / HOUR, dist: D, legs, trace, engineH, fuel: engineH * burn, wind, wave, minDepth, stuck, beyond, noTide };
 }
 // High and low water from an hourly curve, refined with a parabola.
 export function turns(times, lv) {

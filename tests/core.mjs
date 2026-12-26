@@ -29,4 +29,11 @@ const s=g.shrink(3); assert(s.at(50.7,-1.149)>0);
 // open-water optimality: straight line
 const g3=new C.Grid({w:700,h:700,z:new Float32Array(490000).fill(-20),west:-1.6,north:51,dx:1/960,dy:1/960}); t=Date.now();
 r=C.plan({grid:g3,points:[[50.95,-1.5],[50.4,-1]],need:3,t0:T0,boat:S,wx:mk({wu:8,wv:3}),sea:mk({cu:1,cv:0})}); console.log('490k cells',Date.now()-t,'ms, pts',r.way.length); assert(r.way.length<=4);
+// a line that clips the corner of a shallow cell is not clear, and the depth report sees it
+{ const z=new Float32Array(100).fill(-20); z[4*10+4]=-1; const g=new C.Grid({w:10,h:10,z,west:0,north:10,dx:1,dy:1}),P=C.prepare(g,3),a=[9.5,.5],b=[1.5,8.62],m=new C.Boat({type:'motor'});
+  assert(!C.clear(P,a,b),'corner clip'); assert(!C.clear(P,b,a),'corner clip reversed'); near(C.timeRoute([a,b],T0,m,null,null,g).minDepth,1,1e-6,'corner depth'); assert(C.clear(P,[9.5,.5],[9.5,9.5])); assert(C.clear(P,[9.5,.5],[.5,.5])); assert(!C.clear(P,[9.5,4.5],[.5,4.5])); }
+// tide is never carried into places with no data
+{ const N=NaN,f=new C.Field({nx:2,ny:1,nt:2,west:0,south:50,dx:1,dy:1,t0:T0,vars:{cu:Float32Array.of(3,N,3,N),cv:Float32Array.of(0,N,0,N)}});
+  near(f.get('cu',50,.2,T0),3,1e-6,'near data'); assert(Number.isNaN(f.get('cu',50,.8,T0)),'no data'); const x=C.conditions(M,null,f,50,.8,T0,0); assert(!x.tide); near(x.sog,6,1e-6,'no tide');
+  const r=C.timeRoute([[50,0],[50,1]],T0,M,null,f,null); assert(r.noTide>.4&&r.noTide<.6,'share '+r.noTide); }
 console.log('ALL PASS');

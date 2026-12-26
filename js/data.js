@@ -10,7 +10,8 @@ async function get(url, as = 'json', { ms = 30000, ...opts } = {}) {
   let r;
   for (let i = 0; ; i++) {
     try { r = await fetch(url, { signal: AbortSignal.timeout(ms), ...opts }); } catch { throw Error('No connection to ' + new URL(url).hostname); }
-    if (r.ok || i > 1 || ![429, 502, 503, 504].includes(r.status)) break;
+    if (r.ok || i > 1 || (r.status === 429 && /open-meteo/.test(url)) || // its limits last a minute to a day, so asking again at once only makes it worse
+      ![429, 502, 503, 504].includes(r.status)) break;
     await new Promise(s => setTimeout(s, 900 * (i + 1)));
   }
   const old = r.headers.get('x-stored-at'); offlineAt = old ? +old : 0;
@@ -51,29 +52,34 @@ const fieldCache = new Map();
 const revive = f => f && new Field(f), stored = p => { const k = packAt(p); return k?.wx && { wx: revive(k.wx), sea: revive(k.sea), storedAt: k.wxAt, pack: k }; };
 export async function fields(b, n, model, days = 10) { // live if possible, otherwise the downloaded forecast
   const p = [(b.s + b.n) / 2, (b.w + b.e) / 2], s = stored(p); if (s && offline()) return s;
-  try { return await liveFields(b, n, model, days, s ? 9000 : 30000); } catch (e) { if (s) return s; throw e; }
+  try { const f = await liveFields(b, n, model, days, s ? 9000 : 30000); return !f.wx && s ? s : f; } catch (e) { if (s) return s; throw e; }
 }
 async function liveFields(b, n, model, days, ms) {
   const key = [b.s, b.w, b.n, b.e].map(v => v.toFixed(3)).join() + n + model + days, c = fieldCache.get(key); if (c && Date.now() - c.at < 30 * 60e3) return c.v;
   const asp = (b.e - b.w) * Math.cos((b.n + b.s) / 2 * RAD) / (b.n - b.s), opt = { ms }, nx = Math.max(2, Math.min(8, Math.round(n * Math.sqrt(asp)))), ny = Math.max(2, Math.min(8, Math.round(n / Math.sqrt(asp))));
   const dx = (b.e - b.w) / (nx - 1), dy = (b.n - b.s) / (ny - 1), la = [], lo = [];
   for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) { la.push((b.s + y * dy).toFixed(4)); lo.push((b.w + x * dx).toFixed(4)); }
-  const q = `latitude=${la}&longitude=${lo}&forecast_days=${days}&timeformat=unixtime&wind_speed_unit=kn&cell_selection=nearest`;
-  const build = (list, map) => {
+  const query = (la, lo) => `latitude=${la}&longitude=${lo}&forecast_days=${days}&timeformat=unixtime&wind_speed_unit=kn&cell_selection=nearest`, q = query(la, lo);
+  // Tide points sit on the centres of the model's own 1/12 degree cells, so a point with no data shows exactly where the model stops.
+  const X0 = Math.floor(b.w * 12 - .5), Y0 = Math.floor(b.s * 12 - .5), X = Math.max(1, Math.ceil(b.e * 12 - .5) - X0), Y = Math.max(1, Math.ceil(b.n * 12 - .5) - Y0); let m = 1; while ((Math.ceil(X / m) + 1) * (Math.ceil(Y / m) + 1) > 48) m++;
+  const S = { nx: Math.ceil(X / m) + 1, ny: Math.ceil(Y / m) + 1, west: (X0 + .5) / 12, south: (Y0 + .5) / 12, dx: m / 12, dy: m / 12 }, sa = [], so = [];
+  for (let y = 0; y < S.ny; y++) for (let x = 0; x < S.nx; x++) { sa.push((S.south + y * S.dy).toFixed(4)); so.push((S.west + x * S.dx).toFixed(4)); }
+  const build = (list, map, { nx, ny, west, south, dx, dy }) => {
     list = [].concat(list); const T = list[0].hourly.time, nt = T.length, vars = {};
     for (const name of map.names) vars[name] = new Float32Array(nt * nx * ny).fill(NaN);
     list.forEach((p, i) => { for (let k = 0; k < nt; k++) { const v = map.fn(p.hourly, k); map.names.forEach((nm, j) => vars[nm][k * nx * ny + i] = v[j] ?? NaN); } });
-    for (const nm of map.names) fillGaps(vars[nm], nx, ny, nt);
+    for (const nm of map.names) if (!map.gaps?.includes(nm)) fillGaps(vars[nm], nx, ny, nt);
     // stop at the last hour that has real data
-    let last = nt; while (last > 1 && !Number.isFinite(vars[map.names[0]][(last - 1) * nx * ny])) last--;
-    return new Field({ nx, ny, nt: last, west: b.w, south: b.s, dx, dy, t0: T[0] * 1000, vars });
+    let last = nt; const main = vars[map.names.find(nm => vars[nm].some(Number.isFinite))]; while (last > 1 && !main?.subarray((last - 1) * nx * ny, last * nx * ny).some(Number.isFinite)) last--;
+    return new Field({ nx, ny, nt: last, west, south, dx, dy, t0: T[0] * 1000, vars });
   };
   const N = v => v == null ? NaN : v;
-  const [w, s] = await Promise.all([
-    get(`https://api.open-meteo.com/v1/forecast?${q}&hourly=wind_speed_10m,wind_direction_10m,wind_gusts_10m${model === 'best' ? '' : '&models=' + model}`, 'json', opt).then(j => build(j, { names: ['wu', 'wv', 'gust'], fn: (h, k) => [...uv(N(h.wind_speed_10m[k]), N(h.wind_direction_10m[k]), true), h.wind_gusts_10m[k]] })),
-    get(`https://marine-api.open-meteo.com/v1/marine?${q}&hourly=ocean_current_velocity,ocean_current_direction,wave_height,wave_direction,sea_level_height_msl`, 'json', opt).then(j => build(j, { names: ['cu', 'cv', 'wave', 'xu', 'xv', 'lv'], fn: (h, k) => [...uv(N(h.ocean_current_velocity[k]), N(h.ocean_current_direction[k]), false), h.wave_height[k], ...uv(1, N(h.wave_direction[k]), true), h.sea_level_height_msl[k]] })).catch(() => null)
+  let why = ''; const [w, s] = await Promise.all([
+    get(`https://api.open-meteo.com/v1/forecast?${q}&hourly=wind_speed_10m,wind_direction_10m,wind_gusts_10m${model === 'best' ? '' : '&models=' + model}`, 'json', opt).then(j => build(j, { names: ['wu', 'wv', 'gust'], fn: (h, k) => [...uv(N(h.wind_speed_10m[k]), N(h.wind_direction_10m[k]), true), h.wind_gusts_10m[k]] }, { nx, ny, west: b.w, south: b.s, dx, dy })).catch(e => { why = e.message; return null; }),
+    get(`https://marine-api.open-meteo.com/v1/marine?${query(sa, so)}&hourly=ocean_current_velocity,ocean_current_direction,wave_height,wave_direction,sea_level_height_msl`, 'json', opt).then(j => build(j, { names: ['cu', 'cv', 'wave', 'xu', 'xv', 'lv'], gaps: ['cu', 'cv', 'lv'], fn: (h, k) => [...uv(N(h.ocean_current_velocity[k]), N(h.ocean_current_direction[k]), false), h.wave_height[k], ...uv(1, N(h.wave_direction[k]), true), h.sea_level_height_msl[k]] }, S)).catch(() => null)
   ]);
-  const seaOk = s && Number.isFinite(s.vars.cu[0]) ? s : null, v = { wx: w, sea: seaOk, storedAt: offlineAt };
+  const seaOk = s && (s.vars.cu.some(Number.isFinite) || s.vars.wave.some(Number.isFinite)) ? s : null, v = { wx: w, sea: seaOk, why, storedAt: offlineAt };
+  if (!w) { if (!seaOk) throw Error(why); return v; } // the tide is still worth having without the wind
   fieldCache.set(key, { at: Date.now(), v }); if (fieldCache.size > 20) fieldCache.delete(fieldCache.keys().next().value);
   return v;
 }
@@ -115,7 +121,7 @@ const onlineFind = q => get(`https://nominatim.openstreetmap.org/search?format=j
 
 // ---- Downloading an area for use with no signal
 export const areaSize = b => { const c = (b.n - b.s) * (b.e - b.w) * 960 * 960; return { cells: c, mb: c * 2 / 1e6 + .6 + (b.n - b.s) * (b.e - b.w) * 1.5, ok: c < 5.6e6 }; };
-export async function refreshForecast(p, model) { const f = await liveFields(p.b, 6, model, 10, 30000); return { ...p, wx: { ...f.wx }, sea: f.sea && { ...f.sea }, wxAt: Date.now() }; }
+export async function refreshForecast(p, model) { const f = await liveFields(p.b, 6, model, 10, 30000); if (!f.wx) throw Error('Wind forecast unavailable. ' + f.why); return { ...p, wx: { ...f.wx }, sea: f.sea && { ...f.sea }, wxAt: Date.now() }; }
 export async function downloadArea(b, name, model, step, stopped) {
   const D = 1 / 960, sn = (v, f) => f(v * 960) / 960; b = { s: sn(b.s, Math.floor), w: sn(b.w, Math.floor), n: sn(b.n, Math.ceil), e: sn(b.e, Math.ceil) };
   const boxes = []; for (let s = b.s; s < b.n - D; s += 1) for (let w = b.w; w < b.e - D; w += 1.5) boxes.push({ s, w, n: Math.min(b.n, s + 1), e: Math.min(b.e, w + 1.5) });

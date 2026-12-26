@@ -6,6 +6,8 @@ Passage planning, tide, wind and anchor watch for small boats. A web app for iPh
 
 ## Put it online
 
+On a free GitHub account the repository must be public first (Settings, General, Danger Zone, Change visibility). GitHub Pro can publish from a private one. Either way, anyone with the address can open the site.
+
 1. In this repository open Settings, then Pages.
 2. Under Build and deployment choose "Deploy from a branch", pick `main` and `/ (root)`, and save.
 3. After a minute or two the site is at `https://<your-username>.github.io/<repository>/`.
