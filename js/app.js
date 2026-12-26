@@ -60,7 +60,7 @@ async function drawDepth() {
 }
 
 // Wind barbs, tidal stream and wave arrows
-const cv = L.DomUtil.create('canvas', '', map.getPane('arrows')); let fc = null, fcBox = null, fcModel = '', fcBusy = 0;
+const cv = L.DomUtil.create('canvas', '', map.getPane('arrows')); let fc = null, fcBox = null, fcModel = '', fcBusy = 0, fcSea = false, fcRetry;
 const now0 = () => Math.floor(Date.now() / HOUR) * HOUR; let base0 = now0(), previewT = null;
 const shown = () => previewT ?? (+$('#ts').value ? base0 + $('#ts').value * HOUR : Date.now());
 function barb(c, x, y, sp, from) { // northern-hemisphere wind barb, 5/10/50 kn
@@ -77,17 +77,19 @@ function paint() {
   const text = (v, x, y, col) => { c.lineWidth = 3; c.strokeStyle = cfg.night ? '#000' : '#fffd'; c.strokeText(v, x, y); c.fillStyle = col; c.fillText(v, x, y); };
   for (let x = ox - G; x < s.x + G; x += G) for (let y = oy - G; y < s.y + G; y += G) {
     const p = map.containerPointToLatLng([x, y]);
-    if (layers.wind && fc.wx?.covers(t)) { const u = fc.wx.get('wu', p.lat, p.lng, t), v = fc.wx.get('wv', p.lat, p.lng, t), sp = Math.hypot(u, v); if (sp === sp) two(() => barb(c, x, y, sp, Math.atan2(-u, -v) / RAD), cfg.night ? '#ff9a80' : sp > cfg.maxWind ? '#c62718' : '#10181c'); }
-    const z = depthG?.at(p.lat, p.lng); if (fc.sea?.covers(t) && !(z >= 0)) {
+    if (layers.wind && fc.wx?.covers(t) && fc.wx.spans(p.lat, p.lng)) { const u = fc.wx.get('wu', p.lat, p.lng, t), v = fc.wx.get('wv', p.lat, p.lng, t), sp = Math.hypot(u, v); if (sp === sp) two(() => barb(c, x, y, sp, Math.atan2(-u, -v) / RAD), cfg.night ? '#ff9a80' : sp > cfg.maxWind ? '#c62718' : '#10181c'); }
+    const z = depthG?.at(p.lat, p.lng); if (fc.sea?.covers(t) && fc.sea.spans(p.lat, p.lng) && !(z >= 0)) {
       if (layers.tide) { const u = fc.sea.get('cu', p.lat, p.lng, t), v = fc.sea.get('cv', p.lat, p.lng, t), k = Math.hypot(u, v); if (k > .1) { two(() => arrow(c, x + 28, y + 26, Math.atan2(u, v) / RAD, 14 + Math.min(24, k * 8)), cfg.night ? '#d98063' : '#0a6c8f', 2.4); text(k.toFixed(1), x + 28, y + 56, cfg.night ? '#d98063' : '#0a6c8f'); } }
       if (layers.waves) { const h = fc.sea.get('wave', p.lat, p.lng, t), u = fc.sea.get('xu', p.lat, p.lng, t), v = fc.sea.get('xv', p.lat, p.lng, t); if (h > 0) { two(() => arrow(c, x - 28, y + 26, Math.atan2(u, v) / RAD, 18), '#1c7a4a', 2); text(h.toFixed(1) + 'm', x - 28, y + 52, cfg.night ? '#c99a6a' : '#1c7a4a'); } }
     }
   }
 }
 async function drawFields() {
-  if (!(layers.wind || layers.tide || layers.waves) || map.getZoom() < 5) { fc = null; fcBox = null; return paint(); }
-  const v = box(); if (inside(fcBox, v) && fcModel === cfg.model && (fcBox.n - fcBox.s) < 5 * (v.n - v.s)) return paint();
-  const b = box(.4), id = ++fcBusy; try { const f = await D.fields(b, 5, cfg.model); if (id !== fcBusy) return; fc = f; fcBox = b; fcModel = cfg.model; if (f.storedAt) say('Offline: forecast stored ' + dayhm(f.storedAt)); else if (f.why && layers.wind) say('Wind unavailable. ' + f.why); else if (layers.tide) { const c = map.getCenter(); if (!(depthG?.at(c.lat, c.lng) >= 0) && !Number.isFinite(f.sea?.get('cu', c.lat, c.lng, shown()))) say('No tidal stream data here. That does not mean slack water.'); } } catch (e) { if (id === fcBusy) say('Forecast unavailable. ' + e.message); } paint();
+  if (!(layers.wind || layers.tide || layers.waves) || map.getZoom() < 4) { fc = null; fcBox = null; return paint(); }
+  const v = box(), sea = layers.tide || layers.waves; if (inside(fcBox, v) && (fcSea || !sea) && fcModel === cfg.model && (fcBox.n - fcBox.s) < 5 * (v.n - v.s)) return paint();
+  const z = Math.floor(map.getZoom()), k = 128 / 2 ** z, r = box(.3), id = ++fcBusy; // snapped to a fixed grid, so going back to a place reuses what was fetched
+  const b = { s: Math.max(-80, Math.floor(r.s / k) * k), w: Math.max(-180, Math.floor(r.w / k) * k), n: Math.min(80, Math.ceil(r.n / k) * k), e: Math.min(180, Math.ceil(r.e / k) * k) };
+  clearTimeout(fcRetry); try { const f = await D.fields(b, z < 8 ? 7 : 5, cfg.model, 10, sea).catch(e => { const p = D.storedInView(v), live = fcBox && !fc?.pack && fcBox.s < v.n && fcBox.n > v.s && fcBox.w < v.e && fcBox.e > v.w; if (!p || live) throw e; return { ...p, why: e.message }; }); if (id !== fcBusy) return; fc = f; fcBox = f.pack ? f.pack.b : b; fcSea = sea || !!f.pack; fcModel = cfg.model; if (f.pack && f.why) say(`Live forecast unavailable. ${f.why} Showing only your downloaded area, ${f.pack.name}, from ${dayhm(f.storedAt)}.`, 9000); else if (f.storedAt) say('Offline: forecast stored ' + dayhm(f.storedAt)); else if (f.why && layers.wind) say('Wind unavailable. ' + f.why); else if (layers.tide) { const c = map.getCenter(); if (!(depthG?.at(c.lat, c.lng) >= 0) && !Number.isFinite(f.sea?.get('cu', c.lat, c.lng, shown()))) say('No tidal stream data here. That does not mean slack water.'); } } catch (e) { if (id === fcBusy) say('Forecast unavailable. ' + e.message); } const wait = D.quota.until - Date.now(); if (wait > 0 && wait < 2 * HOUR) fcRetry = setTimeout(drawFields, wait + 1000); paint();
 }
 const icon = (cls, html, n = 26) => L.divIcon({ className: '', html: `<div class="pin ${cls}">${html}</div>`, iconSize: [n, n], iconAnchor: [n / 2, n / 2] });
 let placeBox = null, foodBox = null, featBox = null, feats = [], featFull = true, featFrom = '';
@@ -152,7 +154,7 @@ let pointId = 0; async function pointSheet(p, place, also = null) {
   const current = () => id === pointId && view === 'point';
   if (ask1) D.chartedNear(p, 24 * perPx(p), z0 < 11).then(l => { if (!current()) return; l = shownFeatures(I.hits(l, p, perPx(p) * 2 ** (map.getZoom() - z0)), z0); if (l.length) pointSheet(p, feature(l[0]), l); else $('#look').textContent = z0 < 11 ? 'No lighthouse, harbour or anchorage found here. Zoom in to look up buoys and other marks.' : 'No charted feature found here. That does not mean the water is clear.'; }).catch(e => { if (current() && $('#look')) $('#look').textContent = 'Could not look up what is charted here. ' + e.message; });
   if (d?.wiki) D.wikiSummary(d.wiki).then(t => { const w = $('#wiki'); if (t && current() && w) { w.textContent = t; w.hidden = false; } }).catch(() => { });
-  try { const f = fc && inside(fcBox, { s: p[0], n: p[0], w: p[1], e: p[1] }) ? fc : await D.fields({ s: p[0] - .05, n: p[0] + .05, w: p[1] - .08, e: p[1] + .08 }, 2, cfg.model); if (!current()) return; const t = shown(), g = (q, n) => q ? q.get(n, ...p, t) : NaN, wu = g(f.wx, 'wu'), wv = g(f.wx, 'wv'), cu = g(f.sea, 'cu'), cvv = g(f.sea, 'cv');
+  try { const f = fc && fcSea && inside(fcBox, { s: p[0], n: p[0], w: p[1], e: p[1] }) ? fc : await D.fields({ s: p[0] - .05, n: p[0] + .05, w: p[1] - .08, e: p[1] + .08 }, 2, cfg.model); if (!current()) return; const t = shown(), g = (q, n) => q ? q.get(n, ...p, t) : NaN, wu = g(f.wx, 'wu'), wv = g(f.wx, 'wv'), cu = g(f.sea, 'cu'), cvv = g(f.sea, 'cv');
     $('#pw').textContent = wu === wu ? Math.round(Math.hypot(wu, wv)) + ' ' + compass(Math.atan2(-wu, -wv) / RAD) : '–'; $('#pt').textContent = cu === cu && !(z >= 0) ? n1(Math.hypot(cu, cvv)) + ' ' + deg(Math.atan2(cu, cvv) / RAD) : '–'; } catch { if (current()) $('#pw').textContent = $('#pt').textContent = '–'; }
 }
 

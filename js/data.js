@@ -7,7 +7,11 @@ export const net = { down: false }; // set by the app when the connection is too
 export const offline = () => net.down || !navigator.onLine;
 
 export let offlineAt = 0; // set when the service worker hands back a stored copy
+// Open-Meteo counts every grid point as a request. Once it refuses, stop asking until its limit resets.
+export const quota = { until: 0, why: '' };
+function overQuota(why) { const now = Date.now(); quota.why = why; quota.until = /dai/i.test(why) ? (Math.floor(now / 864e5) + 1) * 864e5 + 6e4 : /hour/i.test(why) ? (Math.floor(now / HOUR) + 1) * HOUR + 3e4 : now + 65e3; }
 async function get(url, as = 'json', { ms = 30000, ...opts } = {}) {
+  const om = /open-meteo\.com\//.test(url); if (om && Date.now() < quota.until) throw Error(quota.why);
   let r;
   for (let i = 0; ; i++) {
     try { r = await fetch(url, { signal: AbortSignal.timeout(ms), ...opts }); } catch { throw Error('No connection to ' + new URL(url).hostname); }
@@ -16,7 +20,7 @@ async function get(url, as = 'json', { ms = 30000, ...opts } = {}) {
     await new Promise(s => setTimeout(s, 900 * (i + 1)));
   }
   const old = r.headers.get('x-stored-at'); offlineAt = old ? +old : 0;
-  if (!r.ok) { let why = ''; try { why = (await r.json()).reason; } catch { } throw Error(why || `${new URL(url).hostname} answered ${r.status}`); }
+  if (!r.ok) { let why = ''; try { why = (await r.json()).reason; } catch { } if (om && r.status === 429) overQuota(why ||= 'The free forecast service is busy.'); throw Error(why || `${new URL(url).hostname} answered ${r.status}`); }
   return r[as]();
 }
 
@@ -52,13 +56,14 @@ async function terrain(b, maxCells) {
 // ---- Forecast fields
 const uv = (sp, dir, from) => { const s = from ? -1 : 1; return [s * sp * Math.sin(dir * RAD), s * sp * Math.cos(dir * RAD)]; };
 const fieldCache = new Map();
-const revive = f => f && new Field(f), stored = p => { const k = packAt(p); return k?.wx && { wx: revive(k.wx), sea: revive(k.sea), storedAt: k.wxAt, pack: k }; };
-export async function fields(b, n, model, days = 10) { // live if possible, otherwise the downloaded forecast
+const revive = f => f && new Field(f), storedIn = k => k?.wx && { wx: revive(k.wx), sea: revive(k.sea), storedAt: k.wxAt, pack: k }, stored = p => storedIn(packAt(p));
+export const storedInView = b => storedIn(packs.find(k => k.wx && k.b.s < b.n && k.b.n > b.s && k.b.w < b.e && k.b.e > b.w)); // for drawing only: it covers just part of the view
+export async function fields(b, n, model, days = 10, sea = true) { // live if possible, otherwise the downloaded forecast
   const p = [(b.s + b.n) / 2, (b.w + b.e) / 2], s = stored(p); if (s && offline()) return s;
-  try { const f = await liveFields(b, n, model, days, s ? 9000 : 30000); return !f.wx && s ? s : f; } catch (e) { if (s) return s; throw e; }
+  try { const f = await liveFields(b, n, model, days, s ? 9000 : 30000, sea); return !f.wx && s ? { ...s, why: f.why } : f; } catch (e) { if (s) return { ...s, why: e.message }; throw e; }
 }
-async function liveFields(b, n, model, days, ms) {
-  const key = [b.s, b.w, b.n, b.e].map(v => v.toFixed(3)).join() + n + model + days, c = fieldCache.get(key); if (c && Date.now() - c.at < 30 * 60e3) return c.v;
+async function liveFields(b, n, model, days, ms, sea = true) {
+  const key = [b.s, b.w, b.n, b.e].map(v => v.toFixed(3)).join() + n + model + days + sea, c = fieldCache.get(key); if (c && Date.now() - c.at < 30 * 60e3) return c.v;
   const asp = (b.e - b.w) * Math.cos((b.n + b.s) / 2 * RAD) / (b.n - b.s), opt = { ms }, nx = Math.max(2, Math.min(8, Math.round(n * Math.sqrt(asp)))), ny = Math.max(2, Math.min(8, Math.round(n / Math.sqrt(asp))));
   const dx = (b.e - b.w) / (nx - 1), dy = (b.n - b.s) / (ny - 1), la = [], lo = [];
   for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) { la.push((b.s + y * dy).toFixed(4)); lo.push((b.w + x * dx).toFixed(4)); }
@@ -79,7 +84,7 @@ async function liveFields(b, n, model, days, ms) {
   const N = v => v == null ? NaN : v;
   let why = ''; const [w, s] = await Promise.all([
     get(`https://api.open-meteo.com/v1/forecast?${q}&hourly=wind_speed_10m,wind_direction_10m,wind_gusts_10m${model === 'best' ? '' : '&models=' + model}`, 'json', opt).then(j => build(j, { names: ['wu', 'wv', 'gust'], fn: (h, k) => [...uv(N(h.wind_speed_10m[k]), N(h.wind_direction_10m[k]), true), h.wind_gusts_10m[k]] }, { nx, ny, west: b.w, south: b.s, dx, dy })).catch(e => { why = e.message; return null; }),
-    get(`https://marine-api.open-meteo.com/v1/marine?${query(sa, so)}&hourly=ocean_current_velocity,ocean_current_direction,wave_height,wave_direction,sea_level_height_msl`, 'json', opt).then(j => build(j, { names: ['cu', 'cv', 'wave', 'xu', 'xv', 'lv'], gaps: ['cu', 'cv', 'lv'], fn: (h, k) => [...uv(N(h.ocean_current_velocity[k]), N(h.ocean_current_direction[k]), false), h.wave_height[k], ...uv(1, N(h.wave_direction[k]), true), h.sea_level_height_msl[k]] }, S)).catch(() => null)
+    sea && get(`https://marine-api.open-meteo.com/v1/marine?${query(sa, so)}&hourly=ocean_current_velocity,ocean_current_direction,wave_height,wave_direction,sea_level_height_msl`, 'json', opt).then(j => build(j, { names: ['cu', 'cv', 'wave', 'xu', 'xv', 'lv'], gaps: ['cu', 'cv', 'lv'], fn: (h, k) => [...uv(N(h.ocean_current_velocity[k]), N(h.ocean_current_direction[k]), false), h.wave_height[k], ...uv(1, N(h.wave_direction[k]), true), h.sea_level_height_msl[k]] }, S)).catch(() => null)
   ]);
   const seaOk = s && (s.vars.cu.some(Number.isFinite) || s.vars.wave.some(Number.isFinite)) ? s : null, v = { wx: w, sea: seaOk, why, storedAt: offlineAt };
   if (!w) { if (!seaOk) throw Error(why); return v; } // the tide is still worth having without the wind

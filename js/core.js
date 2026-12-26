@@ -83,6 +83,7 @@ export function parseTiff(buf) {
 // ---- Forecast field on a regular lat/lon lattice, hourly. vars[name] = Float32Array(nt*ny*nx)
 export class Field {
   constructor(o) { Object.assign(this, o); }
+  spans(lat, lon) { const e = 1e-6; return lat >= this.south - e && lat <= this.south + (this.ny - 1) * this.dy + e && lon >= this.west - e && lon <= this.west + (this.nx - 1) * this.dx + e; } // get() holds the edge value outside this
   covers(t) { return t >= this.t0 && t <= this.t0 + (this.nt - 1) * HOUR; }
   get(name, lat, lon, t) {
     const a = this.vars[name]; if (!a) return NaN;

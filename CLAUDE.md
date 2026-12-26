@@ -21,11 +21,11 @@ An installable web app for passage planning, for one sailor's iPhone. Plain ES m
 - Open-Meteo's free service is for non-commercial use. Its tides come from an 8 km model, relative to mean sea level, not chart datum. That model has **no tide data inside the Solent**. Never fill tide gaps from neighbouring points: the nearest ones are on the far side of the Isle of Wight.
 - Overpass allows about two requests at once per address. Background loads go through `queued()` in `js/data.js`, which leaves room for a tap.
 - Areas downloaded before `fairlead-5` have no `feats` or `food`. Keep the fallbacks to `marks`.
-- Open-Meteo limits requests per internet address (a cloud session can find the day's quota already used). Do not retry a 429 from it.
+- Open-Meteo limits requests per internet address (a cloud session can find the day's quota already used). Do not retry a 429 from it: `quota` in `js/data.js` blocks calls until the limit resets. Every grid point counts as one request, so only fetch tide and waves when they are shown.
 
 ## Tests (run from the repository root)
 - `node tests/info.mjs`, `node tests/core.mjs`, `node tests/depth.mjs` (when a depth grid may be reused) and `node tests/solent.mjs` (a real Solent depth sample)
-- `python3 tests/ui.py`, `python3 tests/features.py` and `python3 tests/offline.py` (each on its own port, so they can run together) need Playwright with Chromium. They use invented sea data and save pictures in `tests/shots/`.
+- `python3 tests/ui.py`, `python3 tests/features.py`, `python3 tests/weather.py` and `python3 tests/offline.py` (each on its own port, so they can run together) need Playwright with Chromium. They use invented sea data and save pictures in `tests/shots/`.
 
 ## Not yet proven
 - Wind fetched live from Open-Meteo on a Cowes to Yarmouth route. On 26 Dec 2026 the route worked with live EMODnet depths, live Open-Meteo tide and that day's GFS wind taken from NOAA, because Open-Meteo's wind quota was used up.
