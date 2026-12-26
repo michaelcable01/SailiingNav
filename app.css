@@ -22,7 +22,7 @@ svg{fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-l
 #side{position:fixed;z-index:880;right:12px;top:calc(var(--st) + 68px);display:grid;gap:10px}
 .navon #side{top:calc(var(--st) + 160px)}.navon #search{display:none}.navon #notice{top:calc(var(--st) + 160px)}
 #side button{width:46px;height:46px;border-radius:12px;background:var(--bg);box-shadow:0 1px 6px #0004;display:grid;place-items:center;font-size:13px;font-weight:700;padding:0}
-#side svg,#tabs svg{width:23px;height:23px}#side .on{background:var(--mag);color:var(--onmag)}#bMob{color:var(--bad)}
+#side svg,#tabs svg{width:23px;height:23px}#side .on{background:var(--mag);color:var(--onmag)}
 #time{position:fixed;z-index:870;left:12px;right:12px;bottom:calc(var(--tab) + var(--sb) + 10px);height:46px;border-radius:12px;background:var(--bg);box-shadow:0 1px 6px #0004;display:flex;align-items:center;gap:10px;padding:0 6px 0 14px;max-width:560px}
 #tl{font-size:14px;font-weight:600;width:86px;flex:none;font-variant-numeric:tabular-nums}#ts{flex:1;accent-color:var(--mag);height:44px;margin:0}#tn{font-size:14px;font-weight:600;padding:0 10px;height:44px;color:var(--mag)}
 #tabs{position:fixed;z-index:1000;left:0;right:0;bottom:0;height:calc(var(--tab) + var(--sb));padding-bottom:var(--sb);background:var(--bg);border-top:1px solid var(--line);display:flex}

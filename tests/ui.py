@@ -55,6 +55,6 @@ with sync_playwright() as p:
     print('alarm shown:',g.is_visible('#alarm'),g.inner_text('#alarm p'));g.click('#alarm button');g.click('[data-up]')
     g.click('[data-v=log]');g.wait_for_timeout(300);g.screenshot(path=S+'9.png');print(g.inner_text('#body')[:300])
     g.set_input_files('#file',files=[{'name':'a.gpx','mimeType':'application/gpx+xml','buffer':b'<gpx xmlns="http://www.topografix.com/GPX/1/1"><wpt lat="50.7" lon="-1.6"><name>Rock</name></wpt><rte><name>R2</name><rtept lat="50.74" lon="-1.5"/><rtept lat="50.75" lon="-1.4"/></rte></gpx>'}]);g.wait_for_timeout(400);print(g.inner_text('#notice'))
-    g.click('text=R2');g.wait_for_timeout(1500);print('opened:',g.inner_text('#body h2'));g.click('#bLayers');g.check('#nt');g.check('#l-tide');g.wait_for_timeout(900);g.screenshot(path=S+'10.png');g.click('#bMob');g.wait_for_timeout(400);print(g.inner_text('#body')[:80]);g.click('[data-v=settings]');g.wait_for_timeout(200);g.screenshot(path=S+'11.png')
+    g.click('text=R2');g.wait_for_timeout(1500);print('opened:',g.inner_text('#body h2'));g.click('#bLayers');g.check('#nt');g.check('#l-tide');g.wait_for_timeout(900);g.screenshot(path=S+'10.png');g.click('[data-v=settings]');g.wait_for_timeout(200);g.screenshot(path=S+'11.png')
     print('overflow',g.evaluate('document.documentElement.scrollWidth'));print('ERRORS',err);b.close()
 srv.kill()

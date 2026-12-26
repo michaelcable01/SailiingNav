@@ -264,9 +264,6 @@ function stepNav() {
 }
 function startRec(old) { startGps(); rec = { name: 'Track ' + day(Date.now()) + ' ' + hm(Date.now()), pts: [], ...old }; rec.line = L.polyline(rec.pts, { color: '#1c7a4a', weight: 3 }).addTo(map); awake(true); }
 function stopRec() { if (rec.pts.length > 1) { tracks.push({ id: Date.now(), name: rec.name, pts: rec.pts }); save('tracks', tracks); } rec.line.remove(); rec = null; save('rec', null); awake(needAwake()); }
-$('#bMob').onclick = () => { startGps(); const go = () => { const p = fix.pos, t = Date.now(); if (t - fix.t > 30e3) say('GPS position is ' + Math.round((t - fix.t) / 1000) + ' seconds old'); markers.push({ id: t, name: 'MOB ' + hm(t), pos: p }); save('markers', markers); drawSaved(); mob = { p, t }; mobSheet(); }; if (fix) go(); else { say('No GPS position yet, keep watching the casualty', 0); const k = setInterval(() => { if (fix) { clearInterval(k); go(); } }, 300); setTimeout(() => clearInterval(k), 60e3); } };
-let mob = null; function mobSheet() { sheet('mob', `<h2>Man overboard at ${hm(mob.t)}</h2><div class="stats"><div><b>${fix ? mag(bearing(fix.pos, mob.p)) : '–'}</b><span>Steer to position</span></div><div><b>${fix ? far(dist(fix.pos, mob.p)) : '–'}</b><span>Distance</span></div><div><b>${dur((Date.now() - mob.t) / HOUR)}</b><span>Elapsed</span></div></div><p>${ll(mob.p)}</p><p class="dim">Send a Mayday on VHF 16 or by DSC. In the UK you can also call 999 and ask for the Coastguard. The casualty drifts with the tide, away from this mark.</p>`, 'peek'); }
-setInterval(() => { if (view === 'mob' && mob) mobSheet(); }, 2000);
 
 // ---- Alarm sound and anchor watch
 let ac = null, beep = null, anchor = null, out = 0; function sound() { try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; ac ||= new (window.AudioContext || window.webkitAudioContext)(); ac.resume(); } catch { } }
