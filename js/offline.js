@@ -1,15 +1,15 @@
 // Downloaded areas: chart data, depths, places and forecast kept in the phone's own database, plus a chart drawn from them.
 import { Grid, RAD } from './core.js';
-export const packs = [];
+export const packs = [], casts = []; // casts are detailed forecasts downloaded on their own: {id, kind: 'wx', name, b, hours, model, wx, sea, wxAt}
 export const covers = (b, q) => b.s <= q.s && b.n >= q.n && b.w <= q.w && b.e >= q.e;
 export const holds = (b, p) => p[0] >= b.s && p[0] <= b.n && p[1] >= b.w && p[1] <= b.e;
 export const packAt = p => packs.find(k => holds(k.b, p));
 
 let dbp; const db = () => dbp ||= new Promise((ok, no) => { const r = indexedDB.open('fairlead', 1); r.onupgradeneeded = () => r.result.createObjectStore('packs', { keyPath: 'id' }); r.onsuccess = () => ok(r.result); r.onerror = () => { dbp = null; no(r.error); }; });
 const run = async (mode, f) => { const d = await db(); return new Promise((ok, no) => { const t = d.transaction('packs', mode), q = f(t.objectStore('packs')); t.oncomplete = () => ok(q.result); t.onerror = t.onabort = () => no(Error(t.error?.name === 'QuotaExceededError' ? 'The phone has no room for this area. Delete one or choose a smaller area.' : 'The area could not be stored.')); }); };
-export async function loadPacks() { try { packs.splice(0, packs.length, ...await run('readonly', s => s.getAll())); } catch { } return packs; }
-export async function putPack(p) { await run('readwrite', s => s.put(p)); const i = packs.findIndex(k => k.id === p.id); if (i < 0) packs.push(p); else packs[i] = p; }
-export async function dropPack(id) { await run('readwrite', s => s.delete(id)); packs.splice(packs.findIndex(k => k.id === id), 1); }
+export async function loadPacks() { try { const all = await run('readonly', s => s.getAll()); packs.splice(0, packs.length, ...all.filter(k => k.kind !== 'wx')); casts.splice(0, casts.length, ...all.filter(k => k.kind === 'wx')); } catch { } return packs; }
+export async function putPack(p) { await run('readwrite', s => s.put(p)); const l = p.kind === 'wx' ? casts : packs, i = l.findIndex(k => k.id === p.id); if (i < 0) l.push(p); else l[i] = p; }
+export async function dropPack(id) { await run('readwrite', s => s.delete(id)); for (const l of [packs, casts]) { const i = l.findIndex(k => k.id === id); if (i >= 0) l.splice(i, 1); } }
 
 // Depths are stored as decimetres in 16 bits: half the size, still finer than the data.
 export const packZ = g => { const z = new Int16Array(g.z.length); for (let i = 0; i < z.length; i++) z[i] = g.z[i] === g.z[i] ? Math.max(-32000, Math.min(32000, Math.ceil(g.z[i] * 10))) : 32767; return { w: g.w, h: g.h, west: g.west, north: g.north, dx: g.dx, dy: g.dy, source: g.source, z }; };

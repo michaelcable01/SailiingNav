@@ -17,7 +17,7 @@ def tiff(q):
     ifd+=struct.pack('>HHII',34264,12,16,200)+struct.pack('>I',0)
     gt=struct.pack('>16d',(e-w)/W,0,0,w,0,-(n-s)/H,0,n,*[0]*8);b=b'MM\0*'+struct.pack('>I',8)+ifd;return b.ljust(200,b'\0')+gt.ljust(200,b'\0')+bytes(z)
 def om(u):
-    q=U.parse_qs(U.urlparse(u).query);la=q['latitude'][0].split(',');days=int(q['forecast_days'][0]);T=[now+3600*i for i in range(days*24)];out=[]
+    q=U.parse_qs(U.urlparse(u).query);la=q['latitude'][0].split(',');hrs=q.get('forecast_hours');T=[int(time.time()//3600*3600)+3600*i for i in range(int(hrs[0]))] if hrs else [now+3600*i for i in range(int(q['forecast_days'][0])*24)];out=[]
     for i,_ in enumerate(la):
         h={'time':T}
         for v in q['hourly'][0].split(','):

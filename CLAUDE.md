@@ -7,6 +7,7 @@ An installable web app for passage planning, for one sailor's iPhone. Plain ES m
 - `js/data.js`: all network access, GPX, AIS, area downloads. Falls back to downloaded areas when offline.
 - `js/info.js`: turns OSM and seamark tags into plain descriptions, and works out what is under a tap. No DOM. Its output is raw text, so escape it.
 - `js/offline.js`: IndexedDB areas ("packs") and the chart layer drawn from them.
+- Detailed forecasts ("casts") share the `packs` store, marked `kind: 'wx'`, but load into `casts`, never `packs`: they have no chart data. `castFor` in `js/data.js` decides when one is used.
 - `js/app.js`: map, panels, GPS guidance, anchor watch. Settings live in localStorage under `fl.*`.
 - `sw.js`: serves the app from its cache first. **Change `V` in `sw.js` with every change to a shipped file, or phones keep the old version.** Add new files to `FILES`.
 
@@ -25,10 +26,11 @@ An installable web app for passage planning, for one sailor's iPhone. Plain ES m
 
 ## Tests (run from the repository root)
 - `node tests/info.mjs`, `node tests/core.mjs`, `node tests/depth.mjs` (when a depth grid may be reused) and `node tests/solent.mjs` (a real Solent depth sample)
-- `python3 tests/ui.py`, `python3 tests/features.py`, `python3 tests/weather.py` and `python3 tests/offline.py` (each on its own port, so they can run together) need Playwright with Chromium. They use invented sea data and save pictures in `tests/shots/`.
+- `python3 tests/ui.py`, `python3 tests/features.py`, `python3 tests/weather.py`, `python3 tests/cast.py` and `python3 tests/offline.py` (each on its own port, so they can run together) need Playwright with Chromium. They use invented sea data and save pictures in `tests/shots/`.
 
 ## Not yet proven
 - Wind fetched live from Open-Meteo on a Cowes to Yarmouth route. On 26 Dec 2026 the route worked with live EMODnet depths, live Open-Meteo tide and that day's GFS wind taken from NOAA, because Open-Meteo's wind quota was used up.
 - Anything live from Overpass (marinas, tapped features, food, and those parts of an area download) or Wikipedia. Overpass reset every connection from the cloud session. The queries are untested against the real server, including the food-near-coast one, which may be slow.
+- The detailed 12 and 48 hour forecast download against the real Open-Meteo server (`forecast_hours`, 100 points a request).
 - Live AIS vessels, and use on a real iPhone.
 - iOS stops web apps when the phone locks, so the anchor alarm needs the screen on. A native wrapper would fix that.

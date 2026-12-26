@@ -1,6 +1,6 @@
 // Everything that talks to the network. All sources are free and need no key, except AIS.
 import { Grid, Field, parseTiff, fillGaps, RAD, HOUR } from './core.js';
-import { packs, covers, holds, packAt, cropGrid, packZ, features } from './offline.js';
+import { packs, casts, covers, holds, packAt, cropGrid, packZ, features } from './offline.js';
 import { toFeature, metres, FOOD_AMENITY, FOOD_SHOP } from './info.js';
 
 export const net = { down: false }; // set by the app when the connection is too poor to use
@@ -56,23 +56,16 @@ async function terrain(b, maxCells) {
 // ---- Forecast fields
 const uv = (sp, dir, from) => { const s = from ? -1 : 1; return [s * sp * Math.sin(dir * RAD), s * sp * Math.cos(dir * RAD)]; };
 const fieldCache = new Map();
-const revive = f => f && new Field(f), storedIn = k => k?.wx && { wx: revive(k.wx), sea: revive(k.sea), storedAt: k.wxAt, pack: k }, stored = p => storedIn(packAt(p));
-export const storedInView = b => storedIn(packs.find(k => k.wx && k.b.s < b.n && k.b.n > b.s && k.b.w < b.e && k.b.e > b.w)); // for drawing only: it covers just part of the view
-export async function fields(b, n, model, days = 10, sea = true) { // live if possible, otherwise the downloaded forecast
-  const p = [(b.s + b.n) / 2, (b.w + b.e) / 2], s = stored(p); if (s && offline()) return s;
+const revive = f => f && new Field(f), storedIn = k => k?.wx && { wx: revive(k.wx), sea: revive(k.sea), storedAt: k.wxAt, pack: k }, ends = k => k.wx.t0 + (k.wx.nt - 1) * HOUR;
+// The best stored forecast for a place: a detailed one if it lasts from t0 to t1 and holds the whole of `cover`, otherwise the downloaded area's.
+const castFor = (p, t0, t1, cover) => casts.filter(k => holds(k.b, p) && k.wx.t0 <= t0 && ends(k) >= t1 && (!cover || covers(k.b, cover))).sort((a, b) => b.wxAt - a.wxAt)[0];
+const stored = (p, { t0 = Date.now(), t1 = t0, cover } = {}) => storedIn(castFor(p, t0, t1, cover) || packAt(p));
+export const storedInView = (b, t = Date.now()) => storedIn([...casts.filter(k => k.wx.t0 <= t && ends(k) >= t).sort((a, b) => b.wxAt - a.wxAt), ...packs].find(k => k.wx && k.b.s < b.n && k.b.n > b.s && k.b.w < b.e && k.b.e > b.w)); // for drawing only: it covers just part of the view
+export async function fields(b, n, model, days = 10, sea = true, want = {}) { // live if possible, otherwise the downloaded forecast. want: {t0, t1, cover, prefer}
+  const p = [(b.s + b.n) / 2, (b.w + b.e) / 2], s = stored(p, want), k = s?.pack; if (s && (offline() || (want.prefer && k.kind === 'wx' && k.model === model && Date.now() - k.wxAt < 3 * HOUR))) return s; // a recent detailed download beats a coarse live grid
   try { const f = await liveFields(b, n, model, days, s ? 9000 : 30000, sea); return !f.wx && s ? { ...s, why: f.why } : f; } catch (e) { if (s) return { ...s, why: e.message }; throw e; }
 }
-async function liveFields(b, n, model, days, ms, sea = true) {
-  const key = [b.s, b.w, b.n, b.e].map(v => v.toFixed(3)).join() + n + model + days + sea, c = fieldCache.get(key); if (c && Date.now() - c.at < 30 * 60e3) return c.v;
-  const asp = (b.e - b.w) * Math.cos((b.n + b.s) / 2 * RAD) / (b.n - b.s), opt = { ms }, top = Math.max(8, n + 2), nx = Math.max(2, Math.min(top, Math.round(n * Math.sqrt(asp)))), ny = Math.max(2, Math.min(top, Math.round(n / Math.sqrt(asp))));
-  const dx = (b.e - b.w) / (nx - 1), dy = (b.n - b.s) / (ny - 1), la = [], lo = [];
-  for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) { la.push((b.s + y * dy).toFixed(4)); lo.push((b.w + x * dx).toFixed(4)); }
-  const query = (la, lo) => `latitude=${la}&longitude=${lo}&forecast_days=${days}&timeformat=unixtime&wind_speed_unit=kn&cell_selection=nearest`, q = query(la, lo);
-  // Tide points sit on the centres of the model's own 1/12 degree cells, so a point with no data shows exactly where the model stops.
-  const X0 = Math.floor(b.w * 12 - .5), Y0 = Math.floor(b.s * 12 - .5), X = Math.max(1, Math.ceil(b.e * 12 - .5) - X0), Y = Math.max(1, Math.ceil(b.n * 12 - .5) - Y0); let m = 1; while ((Math.ceil(X / m) + 1) * (Math.ceil(Y / m) + 1) > 48) m++;
-  const S = { nx: Math.ceil(X / m) + 1, ny: Math.ceil(Y / m) + 1, west: (X0 + .5) / 12, south: (Y0 + .5) / 12, dx: m / 12, dy: m / 12 }, sa = [], so = [];
-  for (let y = 0; y < S.ny; y++) for (let x = 0; x < S.nx; x++) { sa.push((S.south + y * S.dy).toFixed(4)); so.push((S.west + x * S.dx).toFixed(4)); }
-  const build = (list, map, { nx, ny, west, south, dx, dy }) => {
+const build = (list, map, { nx, ny, west, south, dx, dy }) => {
     list = [].concat(list); const T = list[0].hourly.time, nt = T.length, vars = {};
     for (const name of map.names) vars[name] = new Float32Array(nt * nx * ny).fill(NaN);
     list.forEach((p, i) => { for (let k = 0; k < nt; k++) { const v = map.fn(p.hourly, k); map.names.forEach((nm, j) => vars[nm][k * nx * ny + i] = v[j] ?? NaN); } });
@@ -80,25 +73,46 @@ async function liveFields(b, n, model, days, ms, sea = true) {
     // stop at the last hour that has real data
     let last = nt; const main = vars[map.names.find(nm => vars[nm].some(Number.isFinite))]; while (last > 1 && !main?.subarray((last - 1) * nx * ny, last * nx * ny).some(Number.isFinite)) last--;
     return new Field({ nx, ny, nt: last, west, south, dx, dy, t0: T[0] * 1000, vars });
-  };
-  const N = v => v == null ? NaN : v;
+};
+const N = v => v == null ? NaN : v;
+function seaGrid(b) {
+  // Tide points sit on the centres of the model's own 1/12 degree cells, so a point with no data shows exactly where the model stops.
+  const X0 = Math.floor(b.w * 12 - .5), Y0 = Math.floor(b.s * 12 - .5), X = Math.max(1, Math.ceil(b.e * 12 - .5) - X0), Y = Math.max(1, Math.ceil(b.n * 12 - .5) - Y0); let m = 1; while ((Math.ceil(X / m) + 1) * (Math.ceil(Y / m) + 1) > 48) m++;
+  const S = { nx: Math.ceil(X / m) + 1, ny: Math.ceil(Y / m) + 1, west: (X0 + .5) / 12, south: (Y0 + .5) / 12, dx: m / 12, dy: m / 12 }, sa = [], so = [];
+  for (let y = 0; y < S.ny; y++) for (let x = 0; x < S.nx; x++) { sa.push((S.south + y * S.dy).toFixed(4)); so.push((S.west + x * S.dx).toFixed(4)); }
+  return { S, sa, so };
+}
+const MARINE = 'hourly=ocean_current_velocity,ocean_current_direction,wave_height,wave_direction,sea_level_height_msl', seaVars = { names: ['cu', 'cv', 'wave', 'xu', 'xv', 'lv'], gaps: ['cu', 'cv', 'lv'], fn: (h, k) => [...uv(N(h.ocean_current_velocity[k]), N(h.ocean_current_direction[k]), false), h.wave_height[k], ...uv(1, N(h.wave_direction[k]), true), h.sea_level_height_msl[k]] };
+async function liveFields(b, n, model, days, ms, sea = true) {
+  const key = [b.s, b.w, b.n, b.e].map(v => v.toFixed(3)).join() + n + model + days + sea, c = fieldCache.get(key); if (c && Date.now() - c.at < 30 * 60e3) return c.v;
+  const asp = (b.e - b.w) * Math.cos((b.n + b.s) / 2 * RAD) / (b.n - b.s), opt = { ms }, top = Math.max(8, n + 2), nx = Math.max(2, Math.min(top, Math.round(n * Math.sqrt(asp)))), ny = Math.max(2, Math.min(top, Math.round(n / Math.sqrt(asp))));
+  const dx = (b.e - b.w) / (nx - 1), dy = (b.n - b.s) / (ny - 1), la = [], lo = [];
+  for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) { la.push((b.s + y * dy).toFixed(4)); lo.push((b.w + x * dx).toFixed(4)); }
+  const query = (la, lo) => `latitude=${la}&longitude=${lo}&forecast_days=${days}&timeformat=unixtime&wind_speed_unit=kn&cell_selection=nearest`, q = query(la, lo);
+  const { S, sa, so } = seaGrid(b);
   let why = ''; const [w, s] = await Promise.all([
     get(`https://api.open-meteo.com/v1/forecast?${q}&hourly=wind_speed_10m,wind_direction_10m,wind_gusts_10m${model === 'best' ? '' : '&models=' + model}`, 'json', opt).then(j => build(j, { names: ['wu', 'wv', 'gust'], fn: (h, k) => [...uv(N(h.wind_speed_10m[k]), N(h.wind_direction_10m[k]), true), h.wind_gusts_10m[k]] }, { nx, ny, west: b.w, south: b.s, dx, dy })).catch(e => { why = e.message; return null; }),
-    sea && get(`https://marine-api.open-meteo.com/v1/marine?${query(sa, so)}&hourly=ocean_current_velocity,ocean_current_direction,wave_height,wave_direction,sea_level_height_msl`, 'json', opt).then(j => build(j, { names: ['cu', 'cv', 'wave', 'xu', 'xv', 'lv'], gaps: ['cu', 'cv', 'lv'], fn: (h, k) => [...uv(N(h.ocean_current_velocity[k]), N(h.ocean_current_direction[k]), false), h.wave_height[k], ...uv(1, N(h.wave_direction[k]), true), h.sea_level_height_msl[k]] }, S)).catch(() => null)
+    sea && get(`https://marine-api.open-meteo.com/v1/marine?${query(sa, so)}&${MARINE}`, 'json', opt).then(j => build(j, seaVars, S)).catch(() => null)
   ]);
   const seaOk = s && (s.vars.cu.some(Number.isFinite) || s.vars.wave.some(Number.isFinite)) ? s : null, v = { wx: w, sea: seaOk, why, storedAt: offlineAt };
   if (!w) { if (!seaOk) throw Error(why); return v; } // the tide is still worth having without the wind
   fieldCache.set(key, { at: Date.now(), v }); if (fieldCache.size > 20) fieldCache.delete(fieldCache.keys().next().value);
   return v;
 }
+const EXTRA = { temp: 'temperature_2m', rain: 'precipitation', hpa: 'pressure_msl', vis: 'visibility', code: 'weather_code' }, nearest = (f, p) => [f.south + Math.max(0, Math.min(f.ny - 1, Math.round((p[0] - f.south) / f.dy))) * f.dy, f.west + Math.max(0, Math.min(f.nx - 1, Math.round((p[1] - f.west) / f.dx))) * f.dx]; // a weather code cannot be averaged
 function storedPoint(p) { // rebuild the hour-by-hour table from a downloaded area
-  const k = stored(p); if (!k) return null; const T = Array.from({ length: k.wx.nt }, (_, i) => k.wx.t0 + i * HOUR), nul = v => Number.isFinite(v) ? v : null;
-  const vec = (f, a, b, from) => T.map(t => { const u = f.get(a, ...p, t), v = f.get(b, ...p, t); return u === u ? [Math.hypot(u, v), (Math.atan2(from ? -u : u, from ? -v : v) / RAD + 360) % 360] : [null, null]; }), gone = T.map(() => null), wd = vec(k.wx, 'wu', 'wv', true), w = { wind_speed_10m: wd.map(x => x[0]), wind_direction_10m: wd.map(x => x[1]), wind_gusts_10m: T.map(t => nul(k.wx.get('gust', ...p, t))), temperature_2m: gone, precipitation: gone, pressure_msl: gone, visibility: gone, weather_code: gone };
+  const cast = castFor(p, Date.now(), Date.now()), pk = packAt(p), a = cast && storedTable(storedIn(cast), p), b = pk?.wx && storedTable(storedIn(pk), p); if (!a || !b) return a || b || null;
+  const from = b.t.findIndex(t => t > a.t.at(-1)), join = (x, y) => Object.fromEntries(Object.keys(x || y).map(n => [n, [...(x?.[n] || a.t.map(() => null)), ...(y?.[n]?.slice(from) || b.t.slice(from).map(() => null))]])); if (from < 0) return a; // the detailed hours first, then the longer coarse forecast
+  return { ...a, t: [...a.t, ...b.t.slice(from)], w: join(a.w, b.w), s: a.s || b.s ? join(a.s, b.s) : null };
+}
+function storedTable(k, p) {
+  const T = Array.from({ length: k.wx.nt }, (_, i) => k.wx.t0 + i * HOUR), nul = v => Number.isFinite(v) ? v : null;
+  const vec = (f, a, b, from) => T.map(t => { const u = f.get(a, ...p, t), v = f.get(b, ...p, t); return u === u ? [Math.hypot(u, v), (Math.atan2(from ? -u : u, from ? -v : v) / RAD + 360) % 360] : [null, null]; }), gone = T.map(() => null), wd = vec(k.wx, 'wu', 'wv', true), w = { wind_speed_10m: wd.map(x => x[0]), wind_direction_10m: wd.map(x => x[1]), wind_gusts_10m: T.map(t => nul(k.wx.get('gust', ...p, t))), ...Object.fromEntries(Object.entries(EXTRA).map(([v, n]) => [n, k.wx.vars[v] ? T.map(t => nul(v === 'code' ? k.wx.get(v, ...nearest(k.wx, p), t) : k.wx.get(v, ...p, t))) : gone])) };
   let s = null; if (k.sea) { const c = vec(k.sea, 'cu', 'cv', false), g = n => T.map(t => k.sea.covers(t) ? nul(k.sea.get(n, ...p, t)) : null); s = { ocean_current_velocity: c.map(x => x[0]), ocean_current_direction: c.map(x => x[1]), wave_height: g('wave'), sea_level_height_msl: g('lv') }; }
   return { storedAt: k.storedAt, t: T, w, s, short: true };
 }
 export async function pointForecast(p, model, days = 10) {
-  const s = packAt(p)?.wx; if (s && offline()) return storedPoint(p);
+  const s = castFor(p, Date.now(), Date.now()) || packAt(p)?.wx; if (s && offline()) return storedPoint(p);
   try { return await livePoint(p, model, days, s ? 9000 : 30000); } catch (e) { if (s) return storedPoint(p); throw e; }
 }
 async function livePoint(p, model, days, ms) {
@@ -172,6 +186,18 @@ export async function downloadArea(b, name, model, step, stopped) {
   const eat = await optional('food places', () => extra('Food near the coast', a => `[out:json][timeout:80];way["natural"="coastline"]${a}->.c;nwr["leisure"="marina"]${a}->.m;(${EAT(a)})->.f;(nwr.f(around.c:1000);nwr.f(around.m:1000););out center;`));
   const pl = await tick('Marinas and anchorages', () => places(b, 3000)); let p = { id: Date.now(), name, b, at: Date.now(), grid: packZ(grid), ...F, places: pl, feats, food: eat, missing };
   p = await tick('10-day forecast', () => refreshForecast(p, model)); if (stopped()) throw Error('Download stopped.'); return p;
+}
+
+// ---- A detailed forecast on its own: closely spaced points for the next 12 or 48 hours
+export function castPlan(b) { const mid = (b.n + b.s) / 2, h = (b.n - b.s) * 60, w = (b.e - b.w) * 60 * Math.cos(mid * RAD), step = Math.max(1.2, Math.sqrt(h * w / 196)), nx = Math.max(2, Math.ceil(w / step) + 1), ny = Math.max(2, Math.ceil(h / step) + 1); return { nx, ny, w, h, step, ok: step <= 10 && nx * ny <= 300 }; }
+export async function downloadCast(o, model, step = () => { }) { // o = {b, name, hours, id?}
+  const { b, hours } = o, { nx, ny } = castPlan(b), dx = (b.e - b.w) / (nx - 1), dy = (b.n - b.s) / (ny - 1), P = []; for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) P.push([(b.s + y * dy).toFixed(4), (b.w + x * dx).toFixed(4)]);
+  const tail = `forecast_hours=${hours + 1}&timeformat=unixtime&wind_speed_unit=kn&cell_selection=nearest`, at = l => `latitude=${l.map(p => p[0])}&longitude=${l.map(p => p[1])}&${tail}`, out = [];
+  for (let i = 0; i < P.length; i += 100) { step(i / P.length); out.push(...[].concat(await get(`https://api.open-meteo.com/v1/forecast?${at(P.slice(i, i + 100))}&hourly=wind_speed_10m,wind_direction_10m,wind_gusts_10m,temperature_2m,precipitation,pressure_msl,visibility,weather_code${model === 'best' ? '' : '&models=' + model}`))); }
+  const short = Math.min(...out.map(p => p.hourly.time.length)); if (out.length !== P.length || short < 2 || out.some(p => p.hourly.time[0] !== out[0].hourly.time[0])) throw Error('The forecast came back incomplete. Try again.');
+  const wx = build(out, { names: ['wu', 'wv', 'gust', 'temp', 'rain', 'hpa', 'vis', 'code'], gaps: ['temp', 'rain', 'hpa', 'vis', 'code'], fn: (h, k) => [...uv(N(h.wind_speed_10m[k]), N(h.wind_direction_10m[k]), true), h.wind_gusts_10m[k], h.temperature_2m[k], h.precipitation[k], h.pressure_msl[k], h.visibility?.[k], h.weather_code[k]] }, { nx, ny, west: b.w, south: b.s, dx, dy }); if (!wx.vars.wu.some(Number.isFinite)) throw Error('This weather model has no wind here. Choose another under Forecast.');
+  step(.95); const { S, sa, so } = seaGrid(b), sea = await get(`https://marine-api.open-meteo.com/v1/marine?${at(sa.map((v, i) => [v, so[i]]))}&${MARINE}`).then(j => build(j, seaVars, S)).catch(() => null);
+  return { id: o.id || Date.now(), kind: 'wx', name: o.name, b, hours, model, wx: { ...wx }, sea: sea && { ...sea }, wxAt: Date.now() };
 }
 
 // ---- Live AIS from aisstream.io, using the person's own free key

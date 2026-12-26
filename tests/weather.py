@@ -23,6 +23,6 @@ with sync_playwright() as p:
     g.click('#bLayers');g.check('#l-tide');g.wait_for_timeout(1000);assert any(m for m,_ in calls),'tide must load when shown';g.uncheck('#l-tide');g.click('#close')
     # a downloaded area, then the quota runs out: wind only inside that area, and no more calls
     view(50.7,-1.4,11);g.click('[data-v=log]');g.click('[data-dl]');g.wait_for_timeout(500);g.click('[data-start]');g.fill('#askI','Home');g.press('#askI','Enter');g.wait_for_selector('text=ready to use offline',timeout=40000)
-    refuse[0]='Daily API request limit exceeded. Please try again tomorrow.';view(50.7,-1.4,7);t=g.inner_text('#notice');assert 'only your downloaded area, Home' in t and 'Daily' in t,t;assert sum(g.evaluate(INK))<800,'stored wind must not spread over the country';g.screenshot(path=S+'w1.png')
+    refuse[0]='Daily API request limit exceeded. Please try again tomorrow.';view(50.7,-1.4,7);t=g.inner_text('#notice');assert 'only your downloaded forecast, Home' in t and 'Daily' in t,t;assert sum(g.evaluate(INK))<800,'stored wind must not spread over the country';g.screenshot(path=S+'w1.png')
     k=len(calls);drag(0,250);drag(0,250);assert len(calls)==k,(k,len(calls));assert 'Daily' in g.inner_text('#notice');assert not err,err;print('weather ok');b.close()
 srv.kill()
