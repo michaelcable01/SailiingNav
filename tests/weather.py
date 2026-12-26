@@ -17,6 +17,9 @@ with sync_playwright() as p:
         g.mouse.move(195,400);g.mouse.down();g.mouse.move(195+dx/2,400+dy/2,steps=4);g.mouse.move(195+dx,400+dy,steps=4);g.wait_for_timeout(200);g.mouse.up();g.wait_for_timeout(1000)
     view(54.5,-3,5);w=calls[0][1];assert len(calls)==1 and not calls[0][0] and min(w)<49.5 and max(w)>61,calls;ink=g.evaluate(INK);half=len(ink)//2;assert sum(ink[:half])>200 and sum(ink[half:])>200;print('country view:',len(w),'points')
     drag(0,30);drag(0,-30);assert len(calls)==1,'small moves must not fetch again'
+    view(54,8,3);w=[l for m,l in calls if not m];assert len(calls)==1 and min(w[0])==32 and max(w[0])==72 and len(w[0])>=120,[(m,len(l)) for m,l in calls];assert sum(g.evaluate(INK))>400;g.screenshot(path=S+'w0.png');print('Europe view:',len(w[0]),'points')
+    drag(60,60);drag(-90,-40);assert len(calls)==1,'moving around Europe must not fetch again'
+    view(54.5,-3,5)
     g.click('#bLayers');g.check('#l-tide');g.wait_for_timeout(1000);assert any(m for m,_ in calls),'tide must load when shown';g.uncheck('#l-tide');g.click('#close')
     # a downloaded area, then the quota runs out: wind only inside that area, and no more calls
     view(50.7,-1.4,11);g.click('[data-v=log]');g.click('[data-dl]');g.wait_for_timeout(500);g.click('[data-start]');g.fill('#askI','Home');g.press('#askI','Enter');g.wait_for_selector('text=ready to use offline',timeout=40000)

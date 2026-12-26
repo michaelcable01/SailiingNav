@@ -64,7 +64,7 @@ export async function fields(b, n, model, days = 10, sea = true) { // live if po
 }
 async function liveFields(b, n, model, days, ms, sea = true) {
   const key = [b.s, b.w, b.n, b.e].map(v => v.toFixed(3)).join() + n + model + days + sea, c = fieldCache.get(key); if (c && Date.now() - c.at < 30 * 60e3) return c.v;
-  const asp = (b.e - b.w) * Math.cos((b.n + b.s) / 2 * RAD) / (b.n - b.s), opt = { ms }, nx = Math.max(2, Math.min(8, Math.round(n * Math.sqrt(asp)))), ny = Math.max(2, Math.min(8, Math.round(n / Math.sqrt(asp))));
+  const asp = (b.e - b.w) * Math.cos((b.n + b.s) / 2 * RAD) / (b.n - b.s), opt = { ms }, top = Math.max(8, n + 2), nx = Math.max(2, Math.min(top, Math.round(n * Math.sqrt(asp)))), ny = Math.max(2, Math.min(top, Math.round(n / Math.sqrt(asp))));
   const dx = (b.e - b.w) / (nx - 1), dy = (b.n - b.s) / (ny - 1), la = [], lo = [];
   for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) { la.push((b.s + y * dy).toFixed(4)); lo.push((b.w + x * dx).toFixed(4)); }
   const query = (la, lo) => `latitude=${la}&longitude=${lo}&forecast_days=${days}&timeformat=unixtime&wind_speed_unit=kn&cell_selection=nearest`, q = query(la, lo);
